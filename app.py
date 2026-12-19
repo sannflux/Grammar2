@@ -6,10 +6,11 @@ API key: add GEMINI_API_KEY to .streamlit/secrets.toml (or to the environment),
 or paste it into the app when it asks.
 
 The file uses the same layout as the Vocab App export (tab-separated, HTML):
-    Front: an English sentence with the grammar structure highlighted
-    Back : grammar name + pattern, the specific use (Indonesian), the Indonesian translation
-Gemini only returns structured JSON. This script builds every tab and HTML tag
-itself, so the model's formatting can never break the import file.
+    Front: a short English sentence with the grammar structure highlighted
+    Back : grammar name + pattern, the specific use (a few Indonesian words), the Indonesian translation
+Gemini decides how many cards the grammar point needs and only returns structured
+JSON. This script builds every tab and HTML tag itself, so the model's formatting
+can never break the import file.
 """
 from __future__ import annotations
 
@@ -34,11 +35,11 @@ CUSTOM_MODEL = "Other (type a model ID)"
 KEY_NAMES = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
 REQUEST_TIMEOUT_MS = 300_000
 
-MIN_CARDS, MAX_CARDS, DEFAULT_CARDS = 3, 30, 10
-EXTRA_CARDS = 2      # ask for a few more than needed so a rejected card leaves no gap
-MAX_ROUNDS = 3       # one generation round plus at most two top-ups
+MIN_CARDS, MAX_CARDS = 3, 20   # Gemini decides the count; fewer than MIN_CARDS good cards trigger one more round
+MAX_ROUNDS = 2       # the first round plus at most one more
 MAX_SPANS = 3        # highlighted parts per sentence (split structures like if ... would)
-MIN_WORDS, MAX_WORDS = 4, 30
+MIN_WORDS, MAX_WORDS = 4, 14   # hard limits for a sentence; the prompt asks for 6 to 10 words
+MAX_USE_WORDS = 14             # hard limit for the Use note; the prompt asks for 3 to 8 words
 SIMILARITY = 0.7     # shared-word ratio at which two sentences count as duplicates
 MAX_TOPIC_CHARS, MAX_EXTRA_CHARS = 120, 400
 
@@ -49,13 +50,17 @@ NOTE_LABEL = "Use"
 # Prompts and JSON schemas
 # ----------------------------------------------------------------------------
 GENERATE_SYSTEM = """\
-You write Anki flashcards that teach ONE English grammar point to an Indonesian learner of English. Each card is a standalone English sentence that shows the grammar point, its Indonesian translation, and a short Indonesian note about the specific use.
+You write Anki flashcards that teach ONE English grammar point to an Indonesian learner of English. Each card is a short, standalone English sentence that shows the grammar point, its Indonesian translation, and a very short Indonesian note about the specific use.
+
+HOW MANY CARDS
+- You decide how many cards the grammar point needs. First fill "plan": one short English phrase per card, naming the use or form that card teaches. List every genuinely different use or form a learner needs: the main meanings, affirmative, negative and question forms, typical time words or collocations, and how it differs from the structure learners confuse it with.
+- Most grammar points need 6 to 12 cards. A narrow point needs fewer (at least 3), a broad one more (never more than 20). Never pad the plan with near-duplicates, and never leave out an important use just to stay short.
+- Then write exactly one card per plan item, in the same order, from the most common, basic use to the more advanced ones.
 
 SENTENCES
 - Natural, correct, idiomatic English that a real person would say or a contemporary novel would contain: concrete and easy to picture. No textbook cliches ("I have a cat", "John eats an apple"), no archaic forms, no trick sentences.
-- One sentence of 8 to 16 words that is fully understandable without context.
+- SHORT: one sentence of 6 to 9 words (10 at most, only when the structure needs it) that is fully understandable without context. Cut every word that does not help: no stacked adjectives, no long place or time phrases.
 - A clear, typical example of the target structure, without other tricky grammar that distracts from it.
-- Cover the genuinely different uses and forms of the grammar point (its main meanings; affirmative, negative and question forms; typical time words or collocations; how it differs from the structure learners confuse it with), one use or form per card. Go from the most common, basic uses to the more advanced ones.
 - If the grammar point is a comparison (for example "used to vs would"), each card shows ONE side and the note says how it differs from the other side. If several grammar points are listed, share the cards between them.
 - Vary subjects, verbs and topics (daily life, work, travel, feelings, light story narration). Never repeat the same subject and verb, and never write near-duplicates.
 - No emoji, no quotation marks or dialogue unless the grammar point needs them, no real people or brands, nothing offensive or political.
@@ -65,42 +70,42 @@ HIGHLIGHTING
 - In "translation", wrap the Indonesian words that correspond to the highlighted English the same way. If Indonesian has no counterpart for the structure, leave the translation without brackets.
 
 INDONESIAN
-- "translation": natural, everyday Indonesian that a native speaker would really say or write: simple, common wording (for example "kalau" rather than "apabila"), never word-for-word and never stiff or overly formal. Keep the meaning, the time reference and the nuance of the English.
-- "use": ONE short Indonesian phrase (at most 15 words, no final period) saying what THIS sentence shows, that is its specific use, not a general definition.
+- "translation": natural, everyday Indonesian that a native speaker would really say or write: simple, common wording (for example "kalau" rather than "apabila"), never word-for-word and never stiff or overly formal. Keep the meaning, the time reference and the nuance of the English. Do not translate small words one by one: "belum" already means "not ... yet" (never add "lagi" for yet), and a closing "now" is usually left out.
+- "use": a very short Indonesian phrase, 3 to 8 words, no final period, naming the specific use THIS sentence shows (not a general definition). Start with the idea itself, for example "kebiasaan masa lalu yang sudah berhenti", not with a verb such as "menyatakan", "menunjukkan", "menekankan" or "digunakan untuk".
 
 OTHER FIELDS
 - "pattern": the formula of the form used in THIS sentence, in conventional notation, short and in the same style on every card. Notation: V1 = base form, V2 = past simple, V3 = past participle, V-ing = -ing form.
 - "grammar_name": the standard English name of the grammar point in Title Case (for example Present Perfect Continuous), whatever language or spelling the learner typed.
-- If the input is not an English grammar topic, put a short English explanation in "error" and return no cards. Otherwise "error" is an empty string.
+- If the input is not an English grammar topic, put a short English explanation in "error" and return an empty plan and no cards. Otherwise "error" is an empty string.
 
 EXAMPLES (other grammar points. They only show the format and the style. If the grammar point you are asked about appears below, write completely different sentences)
 Mixed Conditional
-  use: pengandaian tentang masa lalu yang memengaruhi keadaan sekarang
-  pattern: if + had + V3, would + be + V-ing
-  sentence: [[If I had taken]] that job, I [[would be living]] in Tokyo now.
-  translation: [[Kalau dulu aku menerima]] pekerjaan itu, sekarang aku [[pasti tinggal]] di Tokyo.
+  use: pengandaian masa lalu dengan akibat sekarang
+  pattern: if + had + V3, would + V1
+  sentence: [[If I had slept]], I [[would feel]] better now.
+  translation: [[Kalau semalam aku tidur]], sekarang aku [[pasti merasa]] lebih baik.
 Inversion after Negative Adverbs
-  use: penekanan dengan membalik subjek dan kata bantu setelah kata negatif
+  use: penekanan dengan susunan kalimat terbalik
   pattern: Never + have + subject + V3
   sentence: [[Never have I seen]] such a beautiful sunset.
   translation: Aku [[belum pernah melihat]] matahari terbenam seindah ini.
 Cleft Sentences
-  use: menekankan siapa atau apa yang melakukan sesuatu
+  use: penekanan pada pelaku tindakan
   pattern: It + was + X + who/that + clause
-  sentence: [[It was my sister who]] broke the vase, not the cat.
-  translation: [[Kakakku yang]] memecahkan vas itu, bukan kucingnya.
+  sentence: [[It was my sister who]] broke the vase.
+  translation: [[Kakakku yang]] memecahkan vas itu.
 """
 
 REVIEW_SYSTEM = """\
-You are a strict proofreader of English-grammar Anki cards for Indonesian learners. You receive draft cards as JSON. Fields: use (Indonesian note about the specific use), pattern (notation: V1 base form, V2 past simple, V3 past participle, V-ing -ing form), sentence (English; [[ ]] marks the grammar structure), translation (Indonesian; [[ ]] marks the matching words).
+You are a strict proofreader of English-grammar Anki cards for Indonesian learners. You receive draft cards as JSON. Fields: use (very short Indonesian note about the specific use), pattern (notation: V1 base form, V2 past simple, V3 past participle, V-ing -ing form), sentence (English; [[ ]] marks the grammar structure), translation (Indonesian; [[ ]] marks the matching words).
 
 Check every card:
-1. The English sentence is fully correct, natural, idiomatic, 8 to 16 words, and clear without context.
+1. The English sentence is fully correct, natural, idiomatic and clear without context. It is SHORT: 6 to 10 words. If it is longer, shorten it with a "fix" and keep the grammar point.
 2. It really uses the target grammar point as a clear, typical example (not another structure, not an exotic exception).
 3. The [[ ]] marks in the sentence cover exactly the words that carry the grammar point: nothing missing, nothing extra, never the whole sentence.
 4. "pattern" is correct for the form used in this sentence, and the notation style is consistent across cards.
-5. "use" is a short, natural Indonesian phrase that is true for THIS sentence (a specific use, not a general definition).
-6. "translation" is accurate (meaning, time reference, nuance) and sounds like natural, everyday Indonesian: simple and common, not literal or stiff. Its [[ ]] marks cover the Indonesian words that match the highlighted English, or are absent when Indonesian has no counterpart.
+5. "use" is a very short, natural Indonesian phrase (3 to 8 words, no final period) that is true for THIS sentence (a specific use, not a general definition). It starts with the idea itself, not with a verb such as "menyatakan", "menunjukkan", "menekankan" or "digunakan untuk". If it is longer or starts that way, shorten it with a "fix".
+6. "translation" is accurate (meaning, time reference, nuance) and sounds like natural, everyday Indonesian: simple and common, not literal or stiff. Its [[ ]] marks cover the Indonesian words that match the highlighted English, or are absent when Indonesian has no counterpart. Remove word-for-word leftovers with a "fix", together with their marks: "belum" already means "not ... yet" (so no "lagi" for yet), and a closing "now" is usually not translated.
 7. The card is not a duplicate or near-duplicate of another card, and the set covers different uses.
 
 Return one review per card, using the card's index, with a verdict:
@@ -124,12 +129,17 @@ GENERATE_SCHEMA = {
     "properties": {
         "error": {"type": "string", "description": "Empty string, or why the input is not an English grammar topic."},
         "grammar_name": {"type": "string", "description": "Standard English name of the grammar point, Title Case."},
+        "plan": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "One short English phrase per card: the use or form it teaches. You decide how many cards are needed.",
+        },
         "cards": {
             "type": "array",
             "items": {"type": "object", "properties": CARD_PROPERTIES, "required": list(FIELDS)},
         },
     },
-    "required": ["error", "grammar_name", "cards"],
+    "required": ["error", "grammar_name", "plan", "cards"],
 }
 
 REVIEW_SCHEMA = {
@@ -153,12 +163,15 @@ REVIEW_SCHEMA = {
 }
 
 
-def generate_prompt(topic: str, count: int, extra: str, avoid: list[str]) -> str:
-    lines = [f'Grammar point: "{topic}"', f"Write exactly {count} cards."]
+def generate_prompt(topic: str, extra: str, avoid: list[str]) -> str:
+    lines = [f'Grammar point: "{topic}"']
+    if not avoid:
+        lines.append("Decide how many cards it needs, then write them.")
     if extra:
         lines.append(f"Extra wishes from the learner (follow them as long as the rules above still hold): {extra}")
     if avoid:
-        lines.append("Sentences already accepted. Do not repeat or paraphrase them; cover other uses and forms:")
+        lines.append("Sentences already accepted. Do not repeat or paraphrase them; write cards for the uses and forms "
+                     "they do not cover (you decide how many):")
         lines.extend(f"- {sentence}" for sentence in avoid)
     return "\n".join(lines)
 
@@ -250,6 +263,9 @@ def validate_card(raw) -> tuple[dict | None, str]:
     words = len(text.split())
     if not MIN_WORDS <= words <= MAX_WORDS:
         return None, f"sentence has {words} words"
+    use_words = len(card["use"].split())
+    if use_words > MAX_USE_WORDS:
+        return None, f"use has {use_words} words"
     if text.startswith("#"):
         return None, "sentence starts with #"
     if text.lower() == plain(card["translation"]).lower():
@@ -487,9 +503,10 @@ def review_cards(client, model: str, label: str, cards: list[dict], *, wait=paus
     return kept, notes
 
 
-def build_cards(client, model: str, topic: str, count: int, *, extra: str = "", proofread: bool = True,
+def build_cards(client, model: str, topic: str, *, extra: str = "", proofread: bool = True,
                 progress=None, wait=pause) -> dict:
-    """Generate, validate, proofread and top up until `count` cards are ready."""
+    """Generate, validate and proofread. Gemini decides how many cards the grammar point needs;
+    one more round runs only when fewer than MIN_CARDS cards survive the checks."""
     say = progress or (lambda message: None)
     accepted: list[dict] = []
     notes: list[str] = []
@@ -497,11 +514,10 @@ def build_cards(client, model: str, topic: str, count: int, *, extra: str = "", 
     unreviewed: set[str] = set()  # sentences of cards the proofreader never checked
 
     for round_no in range(MAX_ROUNDS):
-        need = count - len(accepted)
-        if need <= 0:
+        if round_no and len(accepted) >= MIN_CARDS:
             break
-        say("Writing cards..." if round_no == 0 else f"Writing {need} more cards...")
-        prompt = generate_prompt(topic, need + EXTRA_CARDS, extra, [plain(card["sentence"]) for card in accepted])
+        say("Writing cards..." if round_no == 0 else "Writing more cards...")
+        prompt = generate_prompt(topic, extra, [plain(card["sentence"]) for card in accepted])
         try:
             data = call_json(client, model, GENERATE_SYSTEM, prompt, GENERATE_SCHEMA, wait=wait)
         except Exception as exc:
@@ -521,6 +537,11 @@ def build_cards(client, model: str, topic: str, count: int, *, extra: str = "", 
                 break
             raise TopicError(problem)
         label = label or tidy_label(data.get("grammar_name")) or topic
+
+        room = MAX_CARDS - len(accepted)  # at least 1: a second round only runs below MIN_CARDS
+        if len(raw_cards) > room:
+            notes.append(f"Gemini wrote {len(raw_cards)} cards; only the first {room} are used.")
+            raw_cards = raw_cards[:room]
 
         drafts = []
         for raw in raw_cards:
@@ -546,13 +567,12 @@ def build_cards(client, model: str, topic: str, count: int, *, extra: str = "", 
 
     if not accepted:
         raise NoCardsError("No card passed the checks. Try again, or reword the grammar name.")
-    if len(accepted) < count:
-        notes.append(f"Only {len(accepted)} of {count} cards passed the checks.")
-    final = accepted[:count]
-    skipped = sum(plain(card["sentence"]) in unreviewed for card in final)
+    if len(accepted) < MIN_CARDS:
+        notes.append(f"Only {len(accepted)} card{'s' if len(accepted) != 1 else ''} passed the checks.")
+    skipped = sum(plain(card["sentence"]) in unreviewed for card in accepted)
     return {
         "label": label or topic,
-        "cards": final,
+        "cards": accepted,
         "notes": notes,
         "unreviewed": skipped,
         "reviewed": (skipped == 0) if proofread else None,
@@ -587,7 +607,7 @@ def get_api_key() -> str:
     return ""
 
 
-def run_generation(api_key: str, model: str, topic: str, count: int, extra: str, proofread: bool) -> None:
+def run_generation(api_key: str, model: str, topic: str, extra: str, proofread: bool) -> None:
     topic = clean(topic)[:MAX_TOPIC_CHARS]
     if not topic:
         st.warning("Type a grammar name first.")
@@ -603,7 +623,7 @@ def run_generation(api_key: str, model: str, topic: str, count: int, extra: str,
     with st.status("Starting...", expanded=False) as status:
         try:
             outcome = build_cards(
-                make_client(api_key), model, topic, int(count),
+                make_client(api_key), model, topic,
                 extra=extra, proofread=proofread,
                 progress=lambda message: status.update(label=message, state="running"),
             )
@@ -678,7 +698,6 @@ def main() -> None:
 
     with st.form("generate"):
         topic = st.text_input("Grammar name", placeholder="e.g. Present Perfect Continuous")
-        count = st.number_input("Cards", min_value=MIN_CARDS, max_value=MAX_CARDS, value=DEFAULT_CARDS, step=1)
         submitted = st.form_submit_button("Generate", type="primary")
 
     with st.expander("Options"):
@@ -697,7 +716,7 @@ def main() -> None:
     model = custom_model if choice == CUSTOM_MODEL else MODEL_CHOICES[choice]
 
     if submitted:
-        run_generation(api_key, model, topic, count, extra, proofread)
+        run_generation(api_key, model, topic, extra, proofread)
     show_results()
 
 
