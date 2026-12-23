@@ -784,6 +784,16 @@ def fetch_webpage(url: str) -> dict:
     raise WebpageError("The webpage could not be opened after several redirects.")
 
 
+def _validate_grammar_summary(result: dict) -> dict:
+    """Ensure either webpage-reading path returned a usable summary."""
+    if not isinstance(result, dict) or not clean(result.get("short_summary")):
+        raise ValueError("Gemini returned an incomplete grammar summary. Please try again.")
+    sections = result.get("sections")
+    if not isinstance(sections, list) or not sections:
+        raise ValueError("The article did not produce a usable grammar summary.")
+    return result
+
+
 def summarize_grammar_page(
     client,
     model: str,
@@ -793,7 +803,7 @@ def summarize_grammar_page(
     focus: str = "",
     progress=None,
 ) -> dict:
-    """Ask Gemini to summarize the extracted grammar lesson in Indonesian."""
+    """Ask Gemini to summarize lesson text extracted by the app."""
     say = progress or (lambda message: None)
     say("Summarizing the grammar lesson...")
     prompt = (
@@ -804,19 +814,43 @@ def summarize_grammar_page(
         f"{page_text[:MAX_PAGE_CHARS]}\n"
         "----- END WEBPAGE TEXT -----"
     )
+    result = call_json(client, model, SUMMARY_SYSTEM, prompt, SUMMARY_SCHEMA)
+    return _validate_grammar_summary(result)
+
+
+def summarize_grammar_url(
+    client,
+    model: str,
+    *,
+    url: str,
+    focus: str = "",
+    progress=None,
+) -> dict:
+    """Let Gemini's URL Context tool retrieve a public webpage directly.
+
+    This is the fallback for sites that reject ordinary HTTP requests or use
+    page layouts that the local HTML extractor cannot read.
+    """
+    say = progress or (lambda message: None)
+    say("Asking Gemini to read the webpage directly...")
+    prompt = (
+        "Use the URL Context tool to open and read the grammar lesson at this URL.\n"
+        f"URL: {url}\n\n"
+        f"Learner's requested focus: {focus or 'Summarize the main grammar lesson.'}\n\n"
+        "Summarize only information that is actually available on that webpage. "
+        "Do not substitute general knowledge or invent missing page content. "
+        "If the URL cannot be retrieved or contains no English grammar lesson, "
+        "explain that limitation in source_notes and do not fabricate a lesson."
+    )
     result = call_json(
         client,
         model,
         SUMMARY_SYSTEM,
         prompt,
         SUMMARY_SCHEMA,
+        tools=[{"url_context": {}}],
     )
-    if not isinstance(result, dict) or not clean(result.get("short_summary")):
-        raise ValueError("Gemini returned an incomplete grammar summary. Please try again.")
-    sections = result.get("sections")
-    if not isinstance(sections, list) or not sections:
-        raise ValueError("The article did not produce a usable grammar summary.")
-    return result
+    return _validate_grammar_summary(result)
 
 
 def summary_to_markdown(summary: dict, source_url: str = "") -> str:
@@ -895,26 +929,54 @@ def run_page_summary(
     source_url = ""
     try:
         with st.status("Reading the grammar webpage...", expanded=False) as status:
+            client = make_client(api_key)
+            progress = lambda message: status.update(label=message, state="running")
+
             if clean(pasted_text):
                 page_title = "Pasted grammar lesson"
                 page_text = clean(pasted_text)[:MAX_PAGE_CHARS]
                 source_url = clean(url)
                 status.update(label="Using pasted lesson text...", state="running")
+                summary = summarize_grammar_page(
+                    client, model, page_title=page_title, page_text=page_text,
+                    focus=focus, progress=progress,
+                )
             else:
-                page = fetch_webpage(url)
-                page_title = page["title"]
-                page_text = page["text"]
-                source_url = page["url"]
-                status.update(label="Webpage read. Sending lesson to Gemini...", state="running")
+                # Validate first so private/local addresses are never passed to
+                # Gemini's remote URL-reading service.
+                source_url = _check_public_url(url)
+                try:
+                    page = fetch_webpage(source_url)
+                    page_title = page["title"]
+                    page_text = page["text"]
+                    status.update(
+                        label="Webpage downloaded. Sending lesson to Gemini...",
+                        state="running",
+                    )
+                    summary = summarize_grammar_page(
+                        client, model, page_title=page_title, page_text=page_text,
+                        focus=focus, progress=progress,
+                    )
+                except WebpageError as direct_error:
+                    status.update(
+                        label="Direct download failed. Asking Gemini to read the link...",
+                        state="running",
+                    )
+                    try:
+                        summary = summarize_grammar_url(
+                            client, model, url=source_url, focus=focus, progress=progress,
+                        )
+                        page_title = clean(summary.get("page_title")) or "Grammar webpage"
+                    except Exception as url_error:
+                        url_error_text = explain_error(url_error, api_key)
+                        raise WebpageError(
+                            "The app could not download this page, and Gemini's direct "
+                            "URL-reading fallback also failed.\n\n"
+                            f"Downloader: {direct_error}\n\n"
+                            f"Gemini: {url_error_text}\n\n"
+                            "Try another public lesson URL, or paste the article text."
+                        ) from url_error
 
-            summary = summarize_grammar_page(
-                make_client(api_key),
-                model,
-                page_title=page_title,
-                page_text=page_text,
-                focus=focus,
-                progress=lambda message: status.update(label=message, state="running"),
-            )
             outcome = {
                 "summary": summary,
                 "source_url": source_url,
@@ -1185,13 +1247,16 @@ def call_json(
     *,
     attempts: int = 3,
     wait: Callable[[float], None] = pause,
+    tools: list | None = None,
 ):
-    """Make one structured-output request, retrying temporary failures."""
+    """Make one structured-output request, optionally enabling Gemini tools."""
     config = {
         "system_instruction": system,
         "response_mime_type": "application/json",
         "response_json_schema": schema,
     }
+    if tools:
+        config["tools"] = tools
 
     for attempt in range(attempts):
         try:
