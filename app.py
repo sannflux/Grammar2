@@ -28,8 +28,11 @@ import streamlit as st
 # ----------------------------------------------------------------------------
 MODEL_CHOICES = {
     "Gemini 3.8 Flash (recommended)": "gemini-3.8-flash",
-    "Gemini 3.5 Flash-Lite (fastest, cheapest)": "gemini-3.5-flash-lite",
-    "Gemini 4 Argon (best quality, slowest)": "gemini-4-argon",
+    "Gemini 3.5 Flash (runs as 3.6 Flash)": "gemini-3.5-flash",
+    "Gemini 3.5 Flash-Lite (fast, cheap)": "gemini-3.5-flash-lite",
+    "Gemini 2.5 Flash (runs as 3.5 Flash-Lite)": "gemini-2.5-flash",
+    "Gemini 2.5 Flash-Lite (past users only)": "gemini-2.5-flash-lite",
+    "Gemini 4 Carbon (best quality, slow)": "gemini-4-carbon",
 }
 CUSTOM_MODEL = "Other (type a model ID)"
 KEY_NAMES = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
