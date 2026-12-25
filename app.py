@@ -50,10 +50,12 @@ REQUEST_TIMEOUT_MS = 300_000
 
 # No minimum deck size: one good card is better than several forced cards.
 MIN_CARDS, MAX_CARDS = 1, 24
-MAX_ROUNDS = 2  # The first attempt plus one retry only if no card survives.
+MAX_ROUNDS = 3  # The first attempt, then retries for uses that still have no card.
 MAX_SPANS = 3
-MIN_WORDS, MAX_WORDS = 4, 10
-MAX_USE_WORDS = 8
+# Tolerant limits: the prompts still ask for short text, but a good card must
+# not be thrown away for "I'm at home." or a slightly long use note.
+MIN_WORDS, MAX_WORDS = 3, 12
+MAX_USE_WORDS = 14
 SIMILARITY = 0.7
 MAX_TOPIC_CHARS, MAX_EXTRA_CHARS = 120, 400
 MAX_PAGE_CHARS = 22_000
@@ -151,6 +153,10 @@ HIGHLIGHTING
 - In "translation", highlight the Indonesian words that correspond to the
   highlighted English structure.
 - If Indonesian has no direct equivalent, leave the translation unhighlighted.
+- Some uses are about LEAVING A WORD OUT (for example, no article in "go to
+  bed"). They are valid uses and still need a card. Highlight the short phrase
+  where the word is absent: I am going [[to bed]]. She lives [[in Paris]].
+  Never return such a sentence without [[ ]].
 
 INDONESIAN
 - "translation": Use natural, everyday Indonesian.
@@ -251,6 +257,17 @@ CHECK EVERY CARD
 - Do not force extra cards to increase the card count.
 - A grammar point may need only one or two cards.
 
+9. OMITTED WORDS
+- When the use is the absence of a word (such as no article), highlighting the
+  phrase where the word is absent is correct, for example [[to bed]].
+  Do not drop the card or remove the highlight for this reason.
+
+10. REQUIRED USE
+- A card with "required_use" covers one item of the learner's source lesson.
+  It is in scope, and it is not a duplicate of a card with another
+  "required_use", even if they look alike (at school / at the school).
+- Prefer "fix". Drop it only if it cannot be fixed to show that use.
+
 RETURN FORMAT
 Return one review per card, using its original index.
 Each review must have:
@@ -304,8 +321,14 @@ GENERATE_SCHEMA = {
             "type": "array",
             "items": {
                 "type": "object",
-                "properties": CARD_PROPERTIES,
-                "required": list(FIELDS),
+                "properties": {
+                    "use_number": {
+                        "type": "integer",
+                        "description": "Number of the inventory item (or plan item) this card covers, starting at 1.",
+                    },
+                    **CARD_PROPERTIES,
+                },
+                "required": ["use_number", *FIELDS],
             },
         },
     },
@@ -341,7 +364,8 @@ def generate_prompt(
     extra: str,
     avoid: list[str],
     source_context: str = "",
-    source_uses: list[str] | None = None,
+    source_uses: dict[int, str] | None = None,
+    feedback: list[str] | None = None,
 ) -> str:
     lines = [
         f'Grammar point requested by the learner: "{topic}"',
@@ -363,8 +387,9 @@ def generate_prompt(
         ])
         if source_uses:
             lines.append("FLASHCARD USE INVENTORY (MANDATORY — exactly one card for each item, in this order):")
-            lines.extend(f"{index}. {use}" for index, use in enumerate(source_uses, start=1))
+            lines.extend(f"{number}. {use}" for number, use in source_uses.items())
             lines.append(f"There are {len(source_uses)} listed uses. Your plan and cards MUST both contain exactly {len(source_uses)} items.")
+            lines.append('Set each card\'s "use_number" to the number of the item it covers.')
         lines.extend([
             "LESSON SUMMARY AND SOURCE TEXT BEGIN",
             source_context[:MAX_CARD_SOURCE_CHARS],
@@ -378,14 +403,21 @@ def generate_prompt(
         lines.extend(f"- {sentence}" for sentence in avoid)
     else:
         lines.append("Return the complete set of distinct uses. Do not pad the set.")
+    if feedback:
+        lines.append("An earlier attempt had these rejected cards. Do not repeat the same mistakes:")
+        lines.extend(f"- {problem}" for problem in feedback)
     return "\n".join(lines)
 
 
-def review_prompt(label: str, cards: list[dict]) -> str:
-    payload = [
-        {"index": i, **{key: card[key] for key in FIELDS}}
-        for i, card in enumerate(cards)
-    ]
+def review_prompt(
+    label: str, cards: list[dict], source_uses: dict[int, str] | None = None
+) -> str:
+    payload = []
+    for i, card in enumerate(cards):
+        item = {"index": i, **{key: card[key] for key in FIELDS}}
+        if source_uses and card.get("use_number") in source_uses:
+            item["required_use"] = source_uses[card["use_number"]]
+        payload.append(item)
     return f'Grammar point: "{label}"\n\nCards:\n' + json.dumps(
         payload, ensure_ascii=False, indent=1
     )
@@ -500,7 +532,9 @@ def validate_card(raw) -> tuple[dict | None, str]:
 
 
 def drop_duplicates(
-    cards: list[dict], existing: list[dict] | tuple = ()
+    cards: list[dict],
+    existing: list[dict] | tuple = (),
+    threshold: float = SIMILARITY,
 ) -> tuple[list[dict], list[str]]:
     """Drop cards whose English sentence duplicates an earlier sentence."""
     seen = [
@@ -513,7 +547,7 @@ def drop_duplicates(
         sentence = plain(card["sentence"])
         words = set(_WORD_RE.findall(sentence.lower()))
         if words and any(
-            other and len(words & other) / len(words | other) >= SIMILARITY
+            other and len(words & other) / len(words | other) >= threshold
             for other in seen
         ):
             notes.append(f'Dropped a near-duplicate sentence: "{sentence}"')
@@ -592,6 +626,7 @@ TEACHING STYLE
   sentences that only illustrate the same use.
 - Do not split affirmative, negative, and question forms into separate uses
   unless the source treats them as meaningfully different.
+- The example of each flashcard_uses item must demonstrate that exact item.
 - Include up to 24 distinct uses. If the source contains more, note the limit
   in source_notes and prioritize the source's main sections.
 - Keep the summary focused. Do not turn it into a long textbook chapter.
@@ -1473,6 +1508,7 @@ def review_cards(
     label: str,
     cards: list[dict],
     *,
+    source_uses: dict[int, str] | None = None,
     wait: Callable[[float], None] = pause,
 ) -> tuple[list[dict], list[str]]:
     """Proofread generated cards and apply safe fixes or drops."""
@@ -1480,7 +1516,7 @@ def review_cards(
         client,
         model,
         REVIEW_SYSTEM,
-        review_prompt(label, cards),
+        review_prompt(label, cards, source_uses),
         REVIEW_SCHEMA,
         wait=wait,
     )
@@ -1517,6 +1553,8 @@ def review_cards(
                     f"(the suggested fix was invalid: {why})"
                 )
             else:
+                if "use_number" in card:
+                    fixed["use_number"] = card["use_number"]
                 if fixed != card:
                     notes.append(f'Fixed: "{original_sentence}" ({reason})')
                 kept.append(fixed)
@@ -1546,25 +1584,41 @@ def build_cards(
 ) -> dict:
     """Generate, validate, and proofread a focused deck for one grammar point.
 
-    A second generation round runs only when zero cards survive the first.
+    With a source inventory, each use is numbered and later rounds ask again for
+    the numbers that still have no card. Without one, a second round runs only
+    when zero cards survive the first.
     """
     say = progress or (lambda message: None)
     accepted: list[dict] = []
     notes: list[str] = []
+    feedback: list[str] = []
     label = ""
     unreviewed: set[str] = set()
+    inventory = dict(enumerate(source_uses or [], start=1))
+    missing = dict(inventory)
+    # Lesson cards may contrast by one word (at school / at the school), so only
+    # sentences with identical words count as duplicates there.
+    threshold = 1.0 if inventory else SIMILARITY
 
     for round_no in range(MAX_ROUNDS):
-        if round_no and len(accepted) >= MIN_CARDS:
-            break
+        if round_no:
+            done = not missing if inventory else len(accepted) >= MIN_CARDS
+            if done:
+                break
 
-        say("Writing cards..." if round_no == 0 else "Retrying generation...")
+        if round_no == 0:
+            say("Writing cards...")
+        elif inventory:
+            say(f"Retrying {len(missing)} missing use(s)...")
+        else:
+            say("Retrying generation...")
         prompt = generate_prompt(
             topic,
             extra,
             [plain(card["sentence"]) for card in accepted],
             source_context=source_context,
-            source_uses=source_uses,
+            source_uses=missing or None,
+            feedback=feedback,
         )
 
         try:
@@ -1596,12 +1650,13 @@ def build_cards(
                 break
             raise TopicError(problem)
 
-        plan_ok, plan_problem = validate_plan(
-            data.get("plan"), raw_cards, expected_uses=source_uses
-        )
-        if not plan_ok:
-            notes.append(plan_problem)
-            continue
+        # Lesson cards are matched by use_number, so one short answer from the
+        # model no longer throws away the whole round.
+        if not inventory:
+            plan_ok, plan_problem = validate_plan(data.get("plan"), raw_cards)
+            if not plan_ok:
+                notes.append(plan_problem)
+                continue
 
         label = label or tidy_label(data.get("grammar_name")) or topic
 
@@ -1611,17 +1666,30 @@ def build_cards(
             )
             raw_cards = raw_cards[:MAX_CARDS]
 
+        round_start = len(notes)
         drafts: list[dict] = []
+        taken: set[int] = set()
         for raw in raw_cards:
             card, why = validate_card(raw)
+            number = raw.get("use_number") if isinstance(raw, dict) else None
+            if inventory and (
+                not isinstance(number, int) or number not in missing or number in taken
+            ):
+                notes.append("Skipped a draft card (unknown or repeated use number).")
+                continue
             if card is None:
-                notes.append(f"Skipped a draft card ({why}).")
-            else:
-                drafts.append(card)
+                which = f" for use {number}" if inventory else ""
+                notes.append(f"Skipped a draft card{which} ({why}).")
+                continue
+            if inventory:
+                card["use_number"] = number
+                taken.add(number)
+            drafts.append(card)
 
-        drafts, duplicate_notes = drop_duplicate_uses(drafts, accepted)
-        notes.extend(duplicate_notes)
-        drafts, duplicate_notes = drop_duplicates(drafts, accepted)
+        if not inventory:
+            drafts, duplicate_notes = drop_duplicate_uses(drafts, accepted)
+            notes.extend(duplicate_notes)
+        drafts, duplicate_notes = drop_duplicates(drafts, accepted, threshold)
         notes.extend(duplicate_notes)
 
         if proofread and drafts:
@@ -1632,12 +1700,14 @@ def build_cards(
                     model,
                     label,
                     drafts,
+                    source_uses=inventory,
                     wait=wait,
                 )
                 notes.extend(review_notes)
-                drafts, duplicate_notes = drop_duplicate_uses(drafts, accepted)
-                notes.extend(duplicate_notes)
-                drafts, duplicate_notes = drop_duplicates(drafts, accepted)
+                if not inventory:
+                    drafts, duplicate_notes = drop_duplicate_uses(drafts, accepted)
+                    notes.extend(duplicate_notes)
+                drafts, duplicate_notes = drop_duplicates(drafts, accepted, threshold)
                 notes.extend(duplicate_notes)
             except Exception as exc:
                 unreviewed.update(plain(card["sentence"]) for card in drafts)
@@ -1647,20 +1717,17 @@ def build_cards(
                 )
 
         accepted.extend(drafts)
+        for card in drafts:
+            missing.pop(card.get("use_number"), None)
+        feedback = notes[round_start:]
 
     if not accepted:
         raise NoCardsError(
             "No card passed the checks. Try again or reword the grammar name."
         )
 
-    if len(accepted) > MAX_CARDS:
-        accepted = accepted[:MAX_CARDS]
-
-    if source_uses and len(accepted) < len(source_uses):
-        notes.append(
-            f"Only {len(accepted)} of {len(source_uses)} source-listed uses "
-            "became usable cards after validation/proofreading. Check the review notes."
-        )
+    accepted.sort(key=lambda card: card.get("use_number", 0))  # lesson order
+    accepted = accepted[:MAX_CARDS]
 
     skipped = sum(
         plain(card["sentence"]) in unreviewed
@@ -1671,6 +1738,7 @@ def build_cards(
         "label": label or topic,
         "cards": accepted,
         "notes": notes,
+        "missing": list(missing.values()),
         "unreviewed": skipped,
         "reviewed": (skipped == 0) if proofread else None,
     }
@@ -1767,8 +1835,10 @@ def run_generation(
                     note.replace(api_key, "***")
                     for note in outcome["notes"]
                 ]
+            short = len(outcome["missing"])
             status.update(
-                label=f"Done: {len(outcome['cards'])} cards",
+                label=f"Done: {len(outcome['cards'])} cards"
+                + (f", {short} use(s) still missing" if short else ""),
                 state="complete",
             )
 
@@ -1820,6 +1890,14 @@ def show_results() -> None:
         st.warning(
             f"Proofreading failed, so {skipped} "
             f"{'card was' if skipped == 1 else 'cards were'} not double-checked."
+        )
+
+    missing = result.get("missing") or []
+    if missing:
+        st.warning(
+            "These uses from the lesson still have no card. Create the cards again "
+            "or check the review notes:\n\n"
+            + "\n".join(f"- {md_escape(use)}" for use in missing)
         )
 
     notes = result.get("notes") or []
