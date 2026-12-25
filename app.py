@@ -165,7 +165,7 @@ INDONESIAN
 - Prefer simple common wording, such as "kalau" rather than "apabila".
 - Do not translate small English words one by one when Indonesian does not
   need them. For example, "belum" already conveys "not ... yet".
-- "use": A short Indonesian reason of 4 to 12 words that tells the learner
+- "use": A short, casual Indonesian reason of 4 to 9 words that tells the learner
   WHY THIS sentence uses this form. It MUST contain the word "karena" and
   make sense on its own, in plain everyday Indonesian.
 - When the lesson is a choice between forms (such as 'the' or no article,
@@ -176,6 +176,12 @@ INDONESIAN
 - Inventory and plan items are only labels. Never copy them into "use".
   Wrong (labels, not reasons): aktivitas rutin di tempat tidur;
   negara dengan kata United
+- Talk like a friend. Never write: merujuk, tersebut, standar, judul,
+  utamanya, pembicara.
+  tanpa 'the' karena maksudnya bersekolah, bukan gedungnya
+  tanpa 'the' karena ini nama satu gunung
+- For country names, the reason is a word like States, Kingdom or Republic,
+  or a plural name, not the word United.
 - Do not merely describe what happens in the sentence.
 - Do not end the use note with a period.
 
@@ -244,13 +250,14 @@ CHECK EVERY CARD
   V3 = past participle, V-ing = -ing form.
 
 6. USE
-- 4 to 12 words of plain Indonesian that explain WHY this sentence uses
+- 4 to 9 words of casual Indonesian that explain WHY this sentence uses
   this form. It MUST contain "karena".
 - "fix" a note that is only a label (aktivitas rutin di tempat tidur), only
   describes the sentence, or does not make sense on its own.
 - When the lesson is a choice between forms, name the choice first:
   tanpa 'the' karena maksudnya tidur, bukan kasurnya
 - Otherwise start with "karena".
+- "fix" stiff notes (merujuk, tersebut, standar, judul, utamanya, pembicara).
 - "required_use" is a label. Never copy it into "use".
 
 7. TRANSLATION
@@ -529,8 +536,6 @@ def validate_card(raw) -> tuple[dict | None, str]:
     use_word_count = len(card["use"].split())
     if use_word_count > MAX_USE_WORDS:
         return None, f"use has {use_word_count} words"
-    if not re.search(r"\bkarena\b", card["use"], re.IGNORECASE):
-        return None, "use does not explain why with 'karena'"
 
     if sentence_text.startswith("#"):
         return None, "sentence starts with #"
@@ -1583,6 +1588,63 @@ def review_cards(
     return kept, notes
 
 
+USE_LIMIT = 10
+STIFF_RE = re.compile(r"\b(merujuk|tersebut|standar|judul\w*|utamanya|pembicara)\b", re.IGNORECASE)
+
+POLISH_SYSTEM = """\
+Rewrite the Indonesian "use" notes on English grammar flashcards.
+Each says WHY the sentence takes that form, in 4 to 9 casual words containing
+"karena". For a choice, start with it: tanpa 'the' karena ..., pakai 'the'
+karena ... Never write: merujuk, tersebut, standar, judul, utamanya, pembicara.
+Example: tanpa 'the' karena maksudnya tidur, bukan kasurnya
+Return ONLY JSON, one item per card, keeping its index.
+"""
+POLISH_SCHEMA = {
+    "type": "object",
+    "properties": {"items": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"index": {"type": "integer"}, "use": {"type": "string"}},
+        "required": ["index", "use"],
+    }}},
+    "required": ["items"],
+}
+
+
+def use_problem(use: str) -> bool:
+    return (
+        not re.search(r"\bkarena\b", use, re.IGNORECASE)
+        or len(use.split()) > USE_LIMIT
+        or bool(STIFF_RE.search(use))
+    )
+
+
+def polish_uses(client, model: str, cards: list[dict], *, wait=pause) -> list[str]:
+    """Rewrite missing-reason, long or stiff notes. Never drops a card."""
+    notes: list[str] = []
+    for _ in range(2):
+        bad = {i: c for i, c in enumerate(cards) if use_problem(c["use"])}
+        if not bad:
+            return notes
+        payload = [
+            {"index": i, "sentence": plain(c["sentence"]), "use": c["use"]}
+            for i, c in bad.items()
+        ]
+        try:
+            data = call_json(
+                client, model, POLISH_SYSTEM,
+                json.dumps(payload, ensure_ascii=False), POLISH_SCHEMA, wait=wait,
+            )
+            for item in data["items"]:
+                new = tidy_use(plain(clean(item.get("use"))))
+                if item.get("index") in bad and new and not use_problem(new):
+                    bad[item["index"]]["use"] = new
+        except Exception as exc:
+            notes.append(f"Could not tidy Use notes ({explain_error(exc)}).")
+            break
+    notes.extend(f'Check this Use note: "{c["use"]}"' for c in cards if use_problem(c["use"]))
+    return notes
+
+
 def build_cards(
     client,
     model: str,
@@ -1741,6 +1803,8 @@ def build_cards(
 
     accepted.sort(key=lambda card: card.get("use_number", 0))  # lesson order
     accepted = accepted[:MAX_CARDS]
+    say("Tidying Use notes...")
+    notes.extend(polish_uses(client, model, accepted, wait=wait))
 
     skipped = sum(
         plain(card["sentence"]) in unreviewed
