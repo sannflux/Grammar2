@@ -165,17 +165,18 @@ INDONESIAN
 - Prefer simple common wording, such as "kalau" rather than "apabila".
 - Do not translate small English words one by one when Indonesian does not
   need them. For example, "belum" already conveys "not ... yet".
-- "use": A short Indonesian note of 4 to 10 words that tells the learner WHY
-  THIS sentence uses this form. It must make sense on its own, in plain
-  everyday Indonesian.
+- "use": A short Indonesian reason of 4 to 12 words that tells the learner
+  WHY THIS sentence uses this form. It MUST contain the word "karena" and
+  make sense on its own, in plain everyday Indonesian.
 - When the lesson is a choice between forms (such as 'the' or no article,
   or at / in / on), name the choice first, then the reason:
   tanpa 'the' karena maksudnya tidur, bukan kasurnya
   pakai 'the' karena datang hanya sebagai pengunjung
-- Otherwise start with the meaning or situation itself.
+- Otherwise start with "karena".
+- Inventory and plan items are only labels. Never copy them into "use".
+  Wrong (labels, not reasons): aktivitas rutin di tempat tidur;
+  negara dengan kata United
 - Do not merely describe what happens in the sentence.
-- Do not start with "menyatakan", "menunjukkan", "menekankan", or
-  "digunakan untuk".
 - Do not end the use note with a period.
 
 OTHER FIELDS
@@ -243,13 +244,14 @@ CHECK EVERY CARD
   V3 = past participle, V-ing = -ing form.
 
 6. USE
-- 4 to 10 words of plain Indonesian that explain WHY this sentence uses
-  this form. "fix" a note that only describes the sentence, sounds odd, or
-  does not make sense on its own.
-- When the lesson is a choice between forms, it must name the choice and the
-  reason, for example: tanpa 'the' karena maksudnya tidur, bukan kasurnya
-- Do not start with "menyatakan", "menunjukkan", "menekankan", or
-  "digunakan untuk".
+- 4 to 12 words of plain Indonesian that explain WHY this sentence uses
+  this form. It MUST contain "karena".
+- "fix" a note that is only a label (aktivitas rutin di tempat tidur), only
+  describes the sentence, or does not make sense on its own.
+- When the lesson is a choice between forms, name the choice first:
+  tanpa 'the' karena maksudnya tidur, bukan kasurnya
+- Otherwise start with "karena".
+- "required_use" is a label. Never copy it into "use".
 
 7. TRANSLATION
 - It must be accurate and natural everyday Indonesian.
@@ -292,7 +294,7 @@ Be strict. Keep only cards suitable for a published grammar textbook.
 CARD_PROPERTIES = {
     "use": {
         "type": "string",
-        "description": "Short Indonesian note saying why this sentence uses this form.",
+        "description": "Indonesian reason, containing 'karena', why this sentence uses this form.",
     },
     "pattern": {
         "type": "string",
@@ -398,6 +400,7 @@ def generate_prompt(
             lines.extend(f"{number}. {use}" for number, use in source_uses.items())
             lines.append(f"There are {len(source_uses)} listed uses. Your plan and cards MUST both contain exactly {len(source_uses)} items.")
             lines.append('Set each card\'s "use_number" to the number of the item it covers.')
+            lines.append('The items are labels only. Never copy them into "use"; write a reason with "karena".')
         lines.extend([
             "LESSON SUMMARY AND SOURCE TEXT BEGIN",
             source_context[:MAX_CARD_SOURCE_CHARS],
@@ -526,6 +529,8 @@ def validate_card(raw) -> tuple[dict | None, str]:
     use_word_count = len(card["use"].split())
     if use_word_count > MAX_USE_WORDS:
         return None, f"use has {use_word_count} words"
+    if not re.search(r"\bkarena\b", card["use"], re.IGNORECASE):
+        return None, "use does not explain why with 'karena'"
 
     if sentence_text.startswith("#"):
         return None, "sentence starts with #"
