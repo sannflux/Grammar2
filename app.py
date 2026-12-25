@@ -165,11 +165,17 @@ INDONESIAN
 - Prefer simple common wording, such as "kalau" rather than "apabila".
 - Do not translate small English words one by one when Indonesian does not
   need them. For example, "belum" already conveys "not ... yet".
-- "use": Write a very short Indonesian phrase of 3 to 8 words describing the
-  SPECIFIC use demonstrated by THIS sentence.
-- Do not write a general definition of the grammar point.
-- Start with the meaning or situation itself, not with "menyatakan",
-  "menunjukkan", "menekankan", or "digunakan untuk".
+- "use": A short Indonesian note of 4 to 10 words that tells the learner WHY
+  THIS sentence uses this form. It must make sense on its own, in plain
+  everyday Indonesian.
+- When the lesson is a choice between forms (such as 'the' or no article,
+  or at / in / on), name the choice first, then the reason:
+  tanpa 'the' karena maksudnya tidur, bukan kasurnya
+  pakai 'the' karena datang hanya sebagai pengunjung
+- Otherwise start with the meaning or situation itself.
+- Do not merely describe what happens in the sentence.
+- Do not start with "menyatakan", "menunjukkan", "menekankan", or
+  "digunakan untuk".
 - Do not end the use note with a period.
 
 OTHER FIELDS
@@ -237,11 +243,13 @@ CHECK EVERY CARD
   V3 = past participle, V-ing = -ing form.
 
 6. USE
-- Write a short Indonesian phrase of 3 to 8 words.
-- It must describe the specific use demonstrated by the sentence.
-- Do not write a general definition of the grammar point.
-- Start with the intended meaning, not "menyatakan", "menunjukkan",
-  "menekankan", or "digunakan untuk".
+- 4 to 10 words of plain Indonesian that explain WHY this sentence uses
+  this form. "fix" a note that only describes the sentence, sounds odd, or
+  does not make sense on its own.
+- When the lesson is a choice between forms, it must name the choice and the
+  reason, for example: tanpa 'the' karena maksudnya tidur, bukan kasurnya
+- Do not start with "menyatakan", "menunjukkan", "menekankan", or
+  "digunakan untuk".
 
 7. TRANSLATION
 - It must be accurate and natural everyday Indonesian.
@@ -284,7 +292,7 @@ Be strict. Keep only cards suitable for a published grammar textbook.
 CARD_PROPERTIES = {
     "use": {
         "type": "string",
-        "description": "Short Indonesian phrase describing the specific use this sentence demonstrates.",
+        "description": "Short Indonesian note saying why this sentence uses this form.",
     },
     "pattern": {
         "type": "string",
