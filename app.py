@@ -2,8 +2,8 @@
 
 A Streamlit app for:
 1. Summarizing English-grammar webpages or pasted lesson text.
-2. Generating focused English-to-Indonesian Anki cards.
-3. Exporting cards as Anki-compatible tab-separated HTML.
+2. Generating focused Anki Cloze cards with an Indonesian context clue and a hint.
+3. Exporting cards as Anki Cloze notes (tab-separated HTML).
 
 Run:
     pip install -U streamlit requests beautifulsoup4 google-genai
@@ -62,6 +62,8 @@ MAX_FINAL_USE_WORDS = 18
 SIMILARITY = 0.70
 MAX_TOPIC_CHARS = 120
 MAX_EXTRA_CHARS = 400
+MAX_CONTEXT_CHARS = 220
+MAX_HINT_CHARS = 60
 MAX_PAGE_CHARS = 22_000
 MAX_CARD_SOURCE_CHARS = 28_000
 MAX_HTML_BYTES = 5_000_000
@@ -77,6 +79,14 @@ RETRY_CODES = {429, 500, 502, 503}
 # JSON schemas
 # =============================================================================
 CARD_PROPERTIES = {
+    "context": {
+        "type": "string",
+        "description": "One casual Indonesian sentence setting the situation so the blank is easy to guess.",
+    },
+    "hint": {
+        "type": "string",
+        "description": "Short clue shown inside the blank: base word or 2-4 choices, never the answer alone.",
+    },
     "use": {
         "type": "string",
         "description": "A concise Indonesian reason explaining why this grammar form is used.",
@@ -245,9 +255,31 @@ SCOPE AND CARD COUNT
 - Never pad the deck. Never invent a use. Maximum 24 cards.
 - Each card must stay on the requested grammar point.
 
+CLOZE FORMAT
+Every card is an Anki cloze deletion. The [[ ]] part of the sentence is BLANKED
+on the front. The learner sees the context, the sentence with the blank and its
+hint, and the Indonesian translation, then guesses the missing English words.
+The card must be easy to guess and have only ONE reasonable answer.
+
+CONTEXT
+- One casual Indonesian sentence, about 8–20 words, addressed to "kamu".
+- Give the deciding clue: for example whether the thing was mentioned before,
+  when the action happens, or whether it is an offer or a request.
+- Never write the English answer in the context, and do not quote the rule.
+
+HINT
+- Very short. Verb forms: give the base verb, for example "go".
+- Word choices (articles, quantifiers, prepositions, modals): give 2–4 options
+  separated by " / ", for example "a / an / the".
+- Omitted words: offer both versions, for example "go to bed / go to the bed".
+- If the answer is the base word itself, give choices such as "go / goes".
+- The hint must never be only the answer.
+
 SENTENCES
-- Write one short, standalone, natural English sentence per card.
+- Write one short, natural English sentence per card.
 - Aim for 6–9 words; never exceed 10 words unless absolutely necessary.
+- Include a signal word (yesterday, right now, any, every day) when natural.
+- Do not repeat the blanked word elsewhere in the sentence if avoidable.
 - Make the target structure the main focus.
 - Use an everyday, understandable situation.
 - Avoid repeating or slightly rephrasing another card.
@@ -318,7 +350,7 @@ exact point and a genuinely distinct use.
 Check each card for:
 1. Scope: no unrelated grammar point.
 2. Grammar: correct, natural, idiomatic English.
-3. Sentence: short and understandable without extra context.
+3. Sentence: short and understandable together with its context.
 4. Highlight: [[ ]] marks exactly the target structure; never the whole sentence.
 5. Pattern: accurately describes the structure used and preserves all types or
    conditions included in source_use_details.
@@ -334,6 +366,11 @@ Check each card for:
    use labels explicitly require both distinctions.
 9. Omitted words: a phrase such as [[to bed]] may correctly highlight an omitted
    article; do not reject it for that reason.
+10. Cloze: the [[ ]] part is blanked on the front. The context (casual Indonesian),
+    hint, sentence and translation must make exactly ONE answer reasonable. Fix a
+    vague context or a hint that allows two correct answers.
+11. No giveaway: the context must not contain the English answer, and the hint must
+    never be only the answer. Choices in the hint are separated by " / ".
 
 Return one review per original card index.
 - ok: no change; copy all original card fields unchanged.
@@ -522,6 +559,28 @@ def marks_error(value: str, *, required: bool) -> str:
     return ""
 
 
+def contains_phrase(text: str, phrase: str) -> bool:
+    """Check whether text contains phrase as whole words, ignoring case."""
+    pattern = rf"(?<![\w'\u2019]){re.escape(phrase.strip())}(?![\w'\u2019])"
+    return bool(re.search(pattern, text, re.IGNORECASE))
+
+
+def cloze_problem(card: dict) -> str:
+    """Reject text that would break Anki cloze syntax or reveal the answer."""
+    for key in ("context", "hint", "sentence", "translation", "use"):
+        if any(token in card[key] for token in ("{", "}", "::")):
+            return f"{key} contains characters that break Cloze"
+
+    answers = _SPAN_RE.findall(card["sentence"])
+    if any(contains_phrase(card["context"], answer) for answer in answers):
+        return "context gives away the answer"
+
+    choices = {part.strip().casefold() for part in card["hint"].split("/") if part.strip()}
+    if len(choices) < 2 and any(contains_phrase(card["hint"], a) for a in answers):
+        return "hint gives away the answer"
+    return ""
+
+
 def validate_card(raw: object) -> tuple[dict | None, str]:
     """Clean and validate a generated card without raising on malformed input."""
     if not isinstance(raw, dict):
@@ -532,11 +591,16 @@ def validate_card(raw: object) -> tuple[dict | None, str]:
     card["translation"] = tidy_marks(card["translation"])
     card["use"] = tidy_use(plain(card["use"]))
     card["pattern"] = plain(card["pattern"]).strip()
+    card["context"] = plain(card["context"]).strip()
+    card["hint"] = plain(card["hint"]).strip()
 
     if not all(card[key] for key in CARD_FIELDS):
         return None, "a field is empty"
 
-    limits = {"sentence": 240, "translation": 280, "use": 200, "pattern": 100}
+    limits = {
+        "sentence": 240, "translation": 280, "use": 200, "pattern": 100,
+        "context": MAX_CONTEXT_CHARS, "hint": MAX_HINT_CHARS,
+    }
     for key, limit in limits.items():
         if len(card[key]) > limit:
             return None, f"{key} is too long"
@@ -565,6 +629,10 @@ def validate_card(raw: object) -> tuple[dict | None, str]:
     marked_length = sum(len(part) for part in _SPAN_RE.findall(card["sentence"]))
     if marked_length >= 0.85 * max(len(sentence_text), 1):
         return None, "the whole sentence is highlighted"
+
+    problem = cloze_problem(card)
+    if problem:
+        return None, problem
 
     return card, ""
 
@@ -682,6 +750,7 @@ def generate_prompt(
         "Identify distinct uses first, then create exactly one card per use.",
         "Do not create cards just for affirmative, negative, or question forms.",
         "Each Use note must state the grammar rule/function, not describe the scene.",
+        "Cards are Anki cloze deletions: the [[ ]] part is blanked, so give a context and hint that make it easy to guess.",
     ]
     if extra:
         lines.append(
@@ -1665,7 +1734,7 @@ def run_page_summary(
 HL_OPEN = f'<b><span style="color:{ACCENT};">'
 HL_CLOSE = "</span></b>"
 HR_HTML = '<hr style="border:0;border-top:1px dashed #999;margin:0.35em 0 1.25em 0;">'
-ANKI_HEADER = "#separator:tab\n#html:true\n#columns:Front\tBack\n"
+ANKI_HEADER = "#separator:tab\n#html:true\n#notetype:Cloze\n#columns:Text\tBack Extra\n"
 
 
 def esc(value: str) -> str:
@@ -1685,22 +1754,48 @@ def marked_to_html(value: str) -> str:
     return "".join(result)
 
 
-def front_html(card: dict) -> str:
-    return marked_to_html(card["sentence"])
+def sentence_html(card: dict, *, preview: bool = False) -> str:
+    """Turn highlighted parts into one Anki cloze (c1), or a blank for preview.
+
+    All parts share c1, so a split structure is hidden on the same card.
+    The hint appears in the first blank only.
+    """
+    value = card["sentence"]
+    result: list[str] = []
+    last = 0
+    for number, match in enumerate(_SPAN_RE.finditer(value)):
+        result.append(esc(value[last:match.start()]))
+        hint = esc(card["hint"]) if number == 0 else ""
+        if preview:
+            result.append(HL_OPEN + f"[{hint or '...'}]" + HL_CLOSE)
+        else:
+            answer = HL_OPEN + esc(match.group(1)) + HL_CLOSE
+            result.append("{{c1::" + answer + (f"::{hint}" if hint else "") + "}}")
+        last = match.end()
+    result.append(esc(value[last:]))
+    return "".join(result)
 
 
-def back_html(note: str, translation: str, note_label: str = NOTE_LABEL) -> str:
+def front_html(card: dict, *, preview: bool = False) -> str:
+    """Cloze Text field: context, sentence with blank, Indonesian meaning."""
+    return (
+        f'<div style="margin:0 0 0.9em 0;opacity:0.75;"><i>{esc(card["context"])}</i></div>'
+        f'<div style="margin:0 0 0.9em 0;line-height:1.65;">'
+        f"{sentence_html(card, preview=preview)}</div>"
+        f'<div style="line-height:1.65;">{marked_to_html(card["translation"])}</div>'
+    )
+
+
+def back_html(note: str, note_label: str = NOTE_LABEL) -> str:
     return (
         f"{HR_HTML}"
-        f'<div style="margin:0 0 1.35em 0;line-height:1.5;">'
-        f"<b>{esc(note_label)}:</b> {esc(note)}</div>"
-        f'<div style="margin:0.15em 0 0 0;line-height:1.65;">'
-        f"{marked_to_html(translation)}</div>"
+        f'<div style="line-height:1.5;"><b>{esc(note_label)}:</b> {esc(note)}</div>'
     )
 
 
 def card_back(card: dict) -> str:
-    return back_html(card["use"], card["translation"])
+    """Cloze Back Extra field: the grammar reason, shown only after answering."""
+    return back_html(card["use"])
 
 
 def build_anki_txt(cards: list[dict]) -> str:
@@ -1846,8 +1941,13 @@ def show_results() -> None:
     for index, card in enumerate(cards):
         with st.container(border=True):
             st.checkbox(f"Keep card {index + 1}", value=True, key=keep_key(index))
-            st.markdown(f"<div>{front_html(card)}</div>", unsafe_allow_html=True)
-            st.markdown(f"<div>{card_back(card)}</div>", unsafe_allow_html=True)
+            st.markdown(f"<div>{front_html(card, preview=True)}</div>", unsafe_allow_html=True)
+            with st.expander("Show answer"):
+                answers = " ... ".join(_SPAN_RE.findall(card["sentence"]))
+                st.markdown(
+                    f"<div>{HL_OPEN}{esc(answers)}{HL_CLOSE}</div>", unsafe_allow_html=True
+                )
+                st.markdown(f"<div>{card_back(card)}</div>", unsafe_allow_html=True)
 
 
 def show_page_summary(api_key: str, model: str, proofread: bool = True) -> None:
@@ -1971,7 +2071,7 @@ def main() -> None:
         layout="centered",
     )
     st.title("Grammar Study Tool")
-    st.caption("Summarize grammar lessons or create focused Anki flashcards.")
+    st.caption("Summarize grammar lessons or create focused Anki Cloze cards.")
 
     api_key = get_api_key()
     if not api_key:
