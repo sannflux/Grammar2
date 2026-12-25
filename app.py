@@ -9,8 +9,7 @@ API key:
 
 Anki export (tab-separated HTML):
     Front: a short English sentence with the target structure highlighted.
-    Back: grammar name + pattern, the specific use in Indonesian, and an
-          Indonesian translation.
+    Back: the specific use in Indonesian and an Indonesian translation.
 
 The generator creates one card per genuinely different use of the requested
 point. It does not create separate cards merely for affirmative, negative,
@@ -180,6 +179,9 @@ INDONESIAN
   utamanya, pembicara.
   tanpa 'the' karena maksudnya bersekolah, bukan gedungnya
   tanpa 'the' karena ini nama satu gunung
+- The reason is the rule that decides the form, not a story about the
+  situation. Wrong: karena kopinya sudah habis total.
+  Right: pakai 'any' karena kalimatnya negatif.
 - For country names, the reason is a word like States, Kingdom or Republic,
   or a plural name, not the word United.
 - Do not merely describe what happens in the sentence.
@@ -258,6 +260,8 @@ CHECK EVERY CARD
   tanpa 'the' karena maksudnya tidur, bukan kasurnya
 - Otherwise start with "karena".
 - "fix" stiff notes (merujuk, tersebut, standar, judul, utamanya, pembicara).
+- "fix" a reason that retells the situation instead of the rule:
+  karena kopinya habis -> karena kalimatnya negatif.
 - "required_use" is a label. Never copy it into "use".
 
 7. TRANSLATION
@@ -1324,32 +1328,17 @@ def marked_to_html(text: str) -> str:
     return "".join(parts)
 
 
-def keep_hyphenated(html_text: str) -> str:
-    """Prevent line breaks inside hyphenated grammar labels such as V-ing."""
-    return _HYPHENATED_RE.sub(
-        lambda match: f'<span style="white-space:nowrap;">{match.group(0)}</span>',
-        html_text,
-    )
-
-
-def card_title(label: str, pattern: str) -> str:
-    return f"{label} \u00b7 {pattern}" if pattern else label
-
-
 def front_html(card: dict) -> str:
     return marked_to_html(card["sentence"])
 
 
 def back_html(
-    title: str,
     note: str,
     translation: str,
     note_label: str = NOTE_LABEL,
 ) -> str:
     return (
         f"{HR} "
-        f'<div style="margin:0 0 1.15em 0;line-height:1.5;">'
-        f"<b>{keep_hyphenated(esc(title))}</b></div> "
         f'<div style="margin:0 0 1.35em 0;line-height:1.5;">'
         f"<b>{esc(note_label)}:</b> {esc(note)}</div> "
         f'<div style="margin:0.15em 0 0 0;line-height:1.65;">'
@@ -1357,9 +1346,8 @@ def back_html(
     )
 
 
-def card_back(card: dict, label: str) -> str:
+def card_back(card: dict) -> str:
     return back_html(
-        card_title(label, card["pattern"]),
         card["use"],
         card["translation"],
     )
@@ -1369,7 +1357,7 @@ def build_anki_txt(cards: list[dict], label: str) -> str:
     rows = []
     for card in cards:
         front = _CTRL_RE.sub(" ", front_html(card))
-        back = _CTRL_RE.sub(" ", card_back(card, label))
+        back = _CTRL_RE.sub(" ", card_back(card))
         rows.append(front + "\t" + back)
     return ANKI_HEADER + "".join(row + "\n" for row in rows)
 
@@ -1995,7 +1983,7 @@ def show_results() -> None:
                 unsafe_allow_html=True,
             )
             st.markdown(
-                f"<div>{card_back(card, label)}</div>",
+                f"<div>{card_back(card)}</div>",
                 unsafe_allow_html=True,
             )
 
