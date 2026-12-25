@@ -56,9 +56,9 @@ MAX_ROUNDS = 3
 MAX_SPANS = 3
 MIN_SENTENCE_WORDS = 3
 MAX_SENTENCE_WORDS = 12
-MAX_INITIAL_USE_WORDS = 14
+MAX_INITIAL_USE_WORDS = 22
 MIN_FINAL_USE_WORDS = 4
-MAX_FINAL_USE_WORDS = 9
+MAX_FINAL_USE_WORDS = 18
 SIMILARITY = 0.70
 MAX_TOPIC_CHARS = 120
 MAX_EXTRA_CHARS = 400
@@ -264,13 +264,16 @@ HIGHLIGHTING
 INDONESIAN USE NOTE — VERY IMPORTANT
 The use field is NOT a description of the scene. It must explain the grammar
 rule or communicative function that makes the highlighted form appropriate.
-- Write 4–9 words in natural, casual Indonesian.
+- Write 4–18 words in natural, casual Indonesian. Keep it concise, but do not omit a rule condition just to meet a short word limit.
 - It MUST contain the word "karena".
 - For a choice between forms, name the selected form first: "pakai 'any'
   karena kalimatnya negatif".
 - Explain the deciding grammatical condition: countable/uncountable noun,
   singular/plural noun, affirmative/negative clause, question, offer, request,
   time relationship, purpose, or the relevant rule for this grammar point.
+- When one source use covers multiple valid conditions or noun types, include ALL
+  of them in the Use note, even if the single example sentence shows only one.
+  Do not narrow a general rule to the specific noun type in the example.
 - Do NOT explain the object, place, amount, or events in the example.
 - Do NOT write a note such as "karena susunya ada di kulkas" or
   "karena kopinya sudah habis". Those describe the story, not the rule.
@@ -284,6 +287,7 @@ Good examples:
 - "pakai 'much' karena nomina tak terhitung dalam kalimat negatif"
 - "pakai 'some' karena dipakai untuk menawarkan sesuatu"
 - "pakai 'a' karena nomina tunggal bisa dihitung"
+- "pakai 'a lot of/lots of' karena bisa diikuti countable plural maupun uncountable noun dalam kalimat positif"
 
 TRANSLATION
 - Use natural, everyday Indonesian.
@@ -291,7 +295,9 @@ TRANSLATION
 - Avoid stiff or word-for-word translations.
 
 OTHER FIELDS
-- pattern: short formula for the target structure in this sentence.
+- pattern: short formula for the target structure. When the source rule covers
+  multiple noun types or conditions, show all of them in the pattern, even if
+  the example sentence illustrates only one.
 - Use V1 = base form, V2 = past simple, V3 = past participle, V-ing = -ing.
 - grammar_name: standard English grammar name in Title Case.
 - If the input is not an English grammar topic, explain it in error and return
@@ -314,11 +320,14 @@ Check each card for:
 2. Grammar: correct, natural, idiomatic English.
 3. Sentence: short and understandable without extra context.
 4. Highlight: [[ ]] marks exactly the target structure; never the whole sentence.
-5. Pattern: accurately describes the structure used.
-6. Use: 4–9 casual Indonesian words containing "karena". It must explain the
-   grammatical rule or communicative function that selects the form, NOT merely
-   describe the scene. For example, "pakai 'some' karena susunya di kulkas" is
-   bad; "pakai 'some' karena nomina tak terhitung dalam kalimat positif" is good.
+5. Pattern: accurately describes the structure used and preserves all types or
+   conditions included in source_use_details.
+6. Use: 4–18 casual Indonesian words containing "karena". It must explain
+   the grammatical rule or communicative function, NOT merely describe the scene.
+   Use source_use_details as the authority: include every condition or noun type
+   stated there, even when the card example illustrates only one. For example,
+   "pakai 'some' karena susunya di kulkas" is bad; "pakai 'some' karena nomina
+   tak terhitung dalam kalimat positif" is good.
    For a choice, name the form first. Avoid stiff language and final punctuation.
 7. Translation: accurate, natural, and faithful to the English sentence.
 8. Set quality: reject duplicate or near-duplicate uses unless separate source
@@ -339,17 +348,20 @@ You are a specialist editor for Indonesian grammar explanations on Anki cards.
 Rewrite the USE note for EVERY supplied card, not only notes with spelling or
 length problems.
 
-The use note must explain WHY the highlighted English structure is grammatically
-appropriate in this sentence. Explain the rule or communicative function that
-selects the form, not merely what happens in the scene.
+The use note must explain WHY the highlighted English structure is appropriate
+under the complete source-described rule. Explain the rule or communicative
+function, not merely what happens in the example sentence. If the source-use item
+covers multiple noun types, forms, or grammatical conditions, preserve ALL of them
+in the note even when the example sentence demonstrates only one.
 
-Use the grammar point, highlighted structure, pattern, sentence, and source-use
-label (when supplied) to identify the relevant rule. Preserve the card's intended
-meaning and do not invent a rule that the information does not support.
+Use the grammar point, highlighted structure, pattern, sentence, and complete
+source_use_details (when supplied) to identify the relevant rule. Preserve every
+source-supported condition and do not invent unsupported rules.
 
 A good note:
 - Contains the word "karena".
-- Uses 4 to 9 words in natural, casual Indonesian.
+- Uses 4 to 18 words in natural, casual Indonesian. A longer note is allowed
+  when needed to preserve multiple source-supported conditions.
 - Names the selected form first when contrasting forms, e.g. "pakai 'a' karena ...".
 - Explains the grammatical condition: for example countable/uncountable noun,
   singular/plural noun, affirmative/negative clause, question, offer, purpose,
@@ -646,12 +658,21 @@ def validate_plan(
 # =============================================================================
 # Prompt builders
 # =============================================================================
+def source_use_details(item: object) -> dict[str, str]:
+    """Return the complete source-supported details for one flashcard use."""
+    if isinstance(item, dict):
+        fields = ("use", "explanation", "pattern", "example", "indonesian", "nuance")
+        return {field: clean(item.get(field)) for field in fields if clean(item.get(field))}
+    label = clean(item)
+    return {"use": label} if label else {}
+
+
 def generate_prompt(
     topic: str,
     extra: str,
     avoid: list[str],
     source_context: str = "",
-    source_uses: dict[int, str] | None = None,
+    source_uses: dict[int, dict[str, str]] | None = None,
     feedback: list[str] | None = None,
 ) -> str:
     """Build a generation prompt, optionally constrained by a source inventory."""
@@ -678,12 +699,26 @@ def generate_prompt(
             lines.append(
                 "FLASHCARD USE INVENTORY (MANDATORY — exactly one card per item):"
             )
-            lines.extend(f"{number}. {use}" for number, use in source_uses.items())
+            for number, details in source_uses.items():
+                lines.append(f"{number}. {details.get('use', 'Unnamed source use')}")
+                for field, label in (
+                    ("explanation", "Complete source rule"),
+                    ("pattern", "Source pattern"),
+                    ("example", "Source example"),
+                    ("nuance", "Source nuance"),
+                ):
+                    if details.get(field):
+                        lines.append(f"   {label}: {details[field]}")
             lines.append(
                 f"There are {len(source_uses)} listed uses. The plan and cards must cover exactly these items."
             )
             lines.append('Set each card\'s "use_number" to the inventory number it covers.')
             lines.append("Inventory entries are labels, not Use notes. Write a grammatical reason containing 'karena'.")
+            lines.append(
+                "IMPORTANT: Read the full explanation, pattern, and examples for each inventory item in the lesson context. "
+                "If one item covers multiple noun types or grammatical conditions, preserve ALL of them in the card's Pattern and Use note. "
+                "The example sentence may illustrate only one case; the Use note must still describe the complete rule."
+            )
         lines.extend([
             "LESSON SUMMARY AND SOURCE TEXT BEGIN",
             source_context[:MAX_CARD_SOURCE_CHARS],
@@ -706,7 +741,7 @@ def generate_prompt(
 def review_prompt(
     label: str,
     cards: list[dict],
-    source_uses: dict[int, str] | None = None,
+    source_uses: dict[int, dict[str, str]] | None = None,
 ) -> str:
     """Build a compact proofreading payload while preserving original indices."""
     payload = []
@@ -714,7 +749,7 @@ def review_prompt(
         item = {"index": index, **{key: card[key] for key in CARD_FIELDS}}
         number = card.get("use_number")
         if source_uses and number in source_uses:
-            item["required_use"] = source_uses[number]
+            item["source_use_details"] = source_uses[number]
         payload.append(item)
     return f'Grammar point: "{label}"\n\nCards:\n' + json.dumps(
         payload, ensure_ascii=False, indent=2
@@ -878,7 +913,7 @@ def review_cards(
     label: str,
     cards: list[dict],
     *,
-    source_uses: dict[int, str] | None = None,
+    source_uses: dict[int, dict[str, str]] | None = None,
     wait: Callable[[float], None] = pause,
 ) -> tuple[list[dict], list[str]]:
     """Proofread generated cards and apply safe fixes or drops."""
@@ -942,7 +977,7 @@ def polish_uses(
     model: str,
     cards: list[dict],
     grammar_name: str,
-    source_uses: dict[int, str] | None = None,
+    source_uses: dict[int, dict[str, str]] | None = None,
     *,
     wait: Callable[[float], None] = pause,
 ) -> list[str]:
@@ -968,7 +1003,7 @@ def polish_uses(
         }
         use_number = card.get("use_number")
         if source_uses and use_number in source_uses:
-            item["source_use"] = source_uses[use_number]
+            item["source_use_details"] = source_uses[use_number]
         payload.append(item)
 
     try:
@@ -1028,7 +1063,7 @@ def build_cards(
     extra: str = "",
     proofread: bool = True,
     source_context: str = "",
-    source_uses: list[str] | None = None,
+    source_uses: list[dict] | None = None,
     progress=None,
     wait: Callable[[float], None] = pause,
 ) -> dict:
@@ -1040,7 +1075,11 @@ def build_cards(
     label = ""
     unreviewed_sentences: set[str] = set()
 
-    inventory = dict(enumerate(source_uses or [], start=1))
+    inventory = {
+        index: details
+        for index, item in enumerate(source_uses or [], start=1)
+        if (details := source_use_details(item))
+    }
     missing = dict(inventory)
     # Source cards can legitimately differ by a small word (e.g. article use).
     duplicate_threshold = 1.0 if inventory else SIMILARITY
@@ -1193,7 +1232,7 @@ def build_cards(
         "label": label or topic,
         "cards": accepted,
         "notes": notes,
-        "missing": list(missing.values()),
+        "missing": [details.get("use", "Unnamed source use") for details in missing.values()],
         "unreviewed": unreviewed_count,
         "reviewed": (unreviewed_count == 0) if proofread else None,
     }
@@ -1698,7 +1737,7 @@ def run_generation(
     proofread: bool,
     *,
     source_context: str = "",
-    source_uses: list[str] | None = None,
+    source_uses: list[dict] | None = None,
 ) -> None:
     """Run the generation pipeline and store its result."""
     topic = clean(topic)[:MAX_TOPIC_CHARS]
@@ -1910,7 +1949,7 @@ def show_page_summary(api_key: str, model: str, proofread: bool = True) -> None:
         card_context = markdown
         if source_text:
             card_context += "\n\n## Original source lesson text\n\n" + source_text
-        source_uses = [clean(item.get("use")) for item in inventory]
+        source_uses = [source_use_details(item) for item in inventory]
         run_generation(
             api_key,
             model,
