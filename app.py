@@ -15,10 +15,9 @@ API key:
         GEMINI_API_KEY = "your-key"
 
 Important design choice:
-    Every generated card goes through a dedicated Use-note polishing pass.
-    That pass rewrites EVERY note using the grammar point, highlighted
-    structure, pattern, example sentence, and source-use label. It is not
-    triggered only by word count or the presence of the word "karena".
+    Each grammar use gets a short Indonesian "when to use it" description, a
+    formula, and several everyday examples, each with its own explanation.
+    A final pass polishes EVERY usage description.
 """
 from __future__ import annotations
 
@@ -51,19 +50,22 @@ KEY_NAMES = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
 REQUEST_TIMEOUT_MS = 300_000
 
 MIN_CARDS = 1
-MAX_CARDS = 24
+MAX_CARDS = 24  # maximum distinct uses
+DEFAULT_EXAMPLES = 2
+MAX_EXAMPLES = 3
 MAX_ROUNDS = 3
 MAX_SPANS = 3
 MIN_SENTENCE_WORDS = 3
-MAX_SENTENCE_WORDS = 12
-MAX_INITIAL_USE_WORDS = 22
-MIN_FINAL_USE_WORDS = 4
-MAX_FINAL_USE_WORDS = 18
+MAX_SENTENCE_WORDS = 18
+MAX_INITIAL_USE_WORDS = 30
+MIN_FINAL_USE_WORDS = 2
+MAX_FINAL_USE_WORDS = 26
 SIMILARITY = 0.70
 MAX_TOPIC_CHARS = 120
 MAX_EXTRA_CHARS = 400
 MAX_CONTEXT_CHARS = 220
 MAX_HINT_CHARS = 60
+MAX_WHY_CHARS = 220
 MAX_PAGE_CHARS = 22_000
 MAX_CARD_SOURCE_CHARS = 28_000
 MAX_HTML_BYTES = 5_000_000
@@ -71,7 +73,7 @@ PAGE_TIMEOUT = (8, 18)
 MAX_REDIRECTS = 5
 
 ACCENT = "#E67E22"
-NOTE_LABEL = "Use"
+NOTE_LABEL = "Penggunaan"
 RETRY_CODES = {429, 500, 502, 503}
 
 
@@ -81,15 +83,19 @@ RETRY_CODES = {429, 500, 502, 503}
 CARD_PROPERTIES = {
     "context": {
         "type": "string",
-        "description": "One casual Indonesian sentence setting the situation so the blank is easy to guess.",
+        "description": "One casual Indonesian sentence stating the real facts, so the blank is easy to guess.",
     },
     "hint": {
         "type": "string",
-        "description": "Short clue shown inside the blank: base word or 2-4 choices, never the answer alone.",
+        "description": "Short clue inside the blank: base word or 2-4 choices, never the answer alone. For two blanks, separate the clues with |",
     },
     "use": {
         "type": "string",
-        "description": "A concise Indonesian reason explaining why this grammar form is used.",
+        "description": "Short Indonesian description of WHEN this form is used.",
+    },
+    "why": {
+        "type": "string",
+        "description": "Indonesian: how the rule applies to THIS sentence, e.g. which part is past and which is now.",
     },
     "pattern": {
         "type": "string",
@@ -247,12 +253,16 @@ Teach only the exact grammar point requested.
 
 SCOPE AND CARD COUNT
 - Identify genuinely different meanings, functions, or grammatical conditions.
-- Create exactly one card for each plan item, in the same order.
-- When a source-use inventory is supplied, it is mandatory: cover every listed
-  item once, using its exact use_number. Do not merge distinct source uses.
+- List each use once in plan. For each plan item, create the number of example
+  cards requested in the prompt, grouped together in plan order.
+- Set use_number to the position of the card's plan item, starting at 1. When a
+  source-use inventory is supplied, use its exact inventory numbers instead,
+  cover every listed item, and do not merge distinct source uses.
+- Cards of the same use share IDENTICAL use and pattern text, but each one has a
+  different situation and different main verbs or nouns.
 - Do not make separate cards merely for affirmative, negative, and question
   forms unless they demonstrate genuinely different functions.
-- Never pad the deck. Never invent a use. Maximum 24 cards.
+- Never invent a use. Maximum 24 uses.
 - Each card must stay on the requested grammar point.
 
 CLOZE FORMAT
@@ -263,6 +273,10 @@ The card must be easy to guess and have only ONE reasonable answer.
 
 CONTEXT
 - One casual Indonesian sentence, about 8–20 words, addressed to "kamu".
+- State the REAL FACTS behind the sentence, for example "Tadi pagi kamu nggak
+  sarapan, makanya sekarang kamu lapar".
+- Never write it as a task or command (Bayangkan, Ingat, Jelaskan, Ucapkan).
+- Do not add details that the English sentence does not need.
 - Give the deciding clue: for example whether the thing was mentioned before,
   when the action happens, or whether it is an offer or a request.
 - Never write the English answer in the context, and do not quote the rule.
@@ -273,61 +287,84 @@ HINT
   separated by " / ", for example "a / an / the".
 - Omitted words: offer both versions, for example "go to bed / go to the bed".
 - If the answer is the base word itself, give choices such as "go / goes".
+- With two blanks, give one clue per blank in order, separated by " | ",
+  for example "eat | not be".
 - The hint must never be only the answer.
 
 SENTENCES
 - Write one short, natural English sentence per card.
-- Aim for 6–9 words; never exceed 10 words unless absolutely necessary.
+- Aim for 6–10 words. Structures with two clauses (conditionals, time or
+  relative clauses, reported speech) may use up to 16 words.
 - Include a signal word (yesterday, right now, any, every day) when natural.
+  When the rule depends on time, time words are REQUIRED (now, today,
+  yesterday, last week) unless the fact is a general, permanent one.
 - Do not repeat the blanked word elsewhere in the sentence if avoidable.
 - Make the target structure the main focus.
-- Use an everyday, understandable situation.
+- Use an everyday, relatable situation (food, shopping, study, work, family),
+  usually with I, you, or she.
 - Avoid repeating or slightly rephrasing another card.
 
 HIGHLIGHTING
 - In sentence, wrap ONLY the target structure in [[double square brackets]].
 - If the structure is split, use one [[ ]] per part, at most 3 parts.
+- When the rule links two clauses (conditionals, reported speech), highlight
+  the verb form in BOTH clauses.
 - Never highlight the entire sentence.
 - In translation, highlight the Indonesian words corresponding to the English
   highlight when a natural equivalent exists.
 - If the grammar use is about an omitted word, highlight the phrase where the
   word is absent (for example [[go to bed]]).
 
-INDONESIAN USE NOTE — VERY IMPORTANT
-The use field is NOT a description of the scene. It must explain the grammar
-rule or communicative function that makes the highlighted form appropriate.
-- Write 4–18 words in natural, casual Indonesian. Keep it concise, but do not omit a rule condition just to meet a short word limit.
-- It MUST contain the word "karena".
-- For a choice between forms, name the selected form first: "pakai 'any'
-  karena kalimatnya negatif".
-- Explain the deciding grammatical condition: countable/uncountable noun,
-  singular/plural noun, affirmative/negative clause, question, offer, request,
-  time relationship, purpose, or the relevant rule for this grammar point.
-- When one source use covers multiple valid conditions or noun types, include ALL
-  of them in the Use note, even if the single example sentence shows only one.
-  Do not narrow a general rule to the specific noun type in the example.
-- Do NOT explain the object, place, amount, or events in the example.
-- Do NOT write a note such as "karena susunya ada di kulkas" or
-  "karena kopinya sudah habis". Those describe the story, not the rule.
-- Do not merely repeat the example's meaning or the plan label.
-- Avoid stiff words: merujuk, tersebut, standar, judul, utamanya, pembicara.
-- Do not end the note with a period.
+INDONESIAN USE FIELD — VERY IMPORTANT
+The use field tells the learner WHEN this form is used, the way a friendly
+teacher titles each use.
+- A short, natural Indonesian description of the situation type or function.
+- General enough to fit every card of that use. Do not mention the objects or
+  events of one example; those belong in the why field.
+- When time decides the form, say which time the condition and result refer to.
+- When one source use covers several conditions or noun types, include ALL of
+  them, even if one example shows only one.
+- Do not write "pakai ... karena". Avoid vague phrases like "situasi dan akibat
+  berbeda" and stiff words: merujuk, tersebut, standar, judul, utamanya,
+  pembicara.
+- No final period.
 
 Good examples:
-- "pakai 'some' karena nomina tak terhitung dalam kalimat positif"
-- "pakai 'any' karena kalimat negatif memakai nomina jamak"
-- "pakai 'much' karena nomina tak terhitung dalam kalimat negatif"
-- "pakai 'some' karena dipakai untuk menawarkan sesuatu"
-- "pakai 'a' karena nomina tunggal bisa dihitung"
-- "pakai 'a lot of/lots of' karena bisa diikuti countable plural maupun uncountable noun dalam kalimat positif"
+- "Kejadian di masa lalu yang hasilnya terasa sekarang"
+- "Kondisi yang selalu/sedang terjadi sekarang, yang mengubah kejadian di masa lalu"
+- "Menawarkan sesuatu kepada orang lain"
+- "Nomina tunggal yang bisa dihitung dan baru pertama kali disebut"
+
+WHY FIELD
+- One or two short casual Indonesian sentences applying the rule to THIS example.
+- Name the concrete events and their time or condition, for example
+  "Sarapannya terjadi tadi pagi (past), tapi laparnya terasa sekarang (present)".
+- It adds to the use field; do not just repeat it.
+
+QUALITY EXAMPLES (match this clarity and style)
+Use 1: "Kejadian di masa lalu yang hasilnya terasa sekarang"
+pattern: "If + had + V3 (past), would + V1 (present)"
+- "If I [[had eaten]] breakfast, I [[wouldn't be]] hungry now."
+  why: "Sarapannya terjadi tadi pagi (past), tapi laparnya terasa sekarang (present)"
+- "If I [[had bought]] that laptop yesterday, I [[would have]] a faster computer today."
+  why: "Beli laptopnya soal kemarin (past), tapi punya komputer cepat soal hari ini (present)"
+Use 2: "Kondisi yang selalu/sedang terjadi sekarang, yang mengubah kejadian di masa lalu"
+pattern: "If + V2 / were (present), would have + V3 (past)"
+- "If I [[were]] rich, I [[would have bought]] that car last week."
+  why: "Kaya itu kondisi sekarang/umum (present), tapi beli mobilnya kejadian minggu lalu (past)"
+- "If she [[didn't speak]] English, she [[wouldn't have gotten]] the job last year."
+  why: "Bisa bahasa Inggris itu kemampuan dia secara umum, tapi dapat kerjanya tahun lalu"
 
 TRANSLATION
 - Use natural, everyday Indonesian.
+- For imagined situations use "Seandainya" or "Kalau aja", and keep the time
+  words (tadi, dulu, kemarin, sekarang).
 - Preserve the English sentence's meaning, tense, and nuance.
 - Avoid stiff or word-for-word translations.
 
 OTHER FIELDS
-- pattern: short formula for the target structure. When the source rule covers
+- pattern: short formula for the target structure. When time matters, label
+  each part (past), (present), or (future). When the source rule covers
   multiple noun types or conditions, show all of them in the pattern, even if
   the example sentence illustrates only one.
 - Use V1 = base form, V2 = past simple, V3 = past participle, V-ing = -ing.
@@ -337,15 +374,15 @@ OTHER FIELDS
 - Otherwise error must be an empty string.
 
 FINAL CHECK
-Make sure every note explains a grammar rule/function, not merely the scene.
-Make sure the number of cards exactly matches the number of plan items.
+Make sure every use field says when the form is used.
+Make sure every plan item has the requested number of example cards.
 Return ONLY JSON matching the supplied schema.
 """
 
 REVIEW_SYSTEM = """\
 You are a strict proofreader of English-grammar Anki cards for Indonesian learners.
 The learner requested ONE specific grammar point. Every card must teach that
-exact point and a genuinely distinct use.
+exact point. Several cards may be examples of the same use.
 
 Check each card for:
 1. Scope: no unrelated grammar point.
@@ -354,23 +391,24 @@ Check each card for:
 4. Highlight: [[ ]] marks exactly the target structure; never the whole sentence.
 5. Pattern: accurately describes the structure used and preserves all types or
    conditions included in source_use_details.
-6. Use: 4–18 casual Indonesian words containing "karena". It must explain
-   the grammatical rule or communicative function, NOT merely describe the scene.
-   Use source_use_details as the authority: include every condition or noun type
-   stated there, even when the card example illustrates only one. For example,
-   "pakai 'some' karena susunya di kulkas" is bad; "pakai 'some' karena nomina
-   tak terhitung dalam kalimat positif" is good.
-   For a choice, name the form first. Avoid stiff language and final punctuation.
+6. Use: a short Indonesian description of WHEN the form is used, general enough
+   for every example of that use, without "pakai ... karena". Fix vague text.
+   source_use_details is the authority: include every condition stated there.
 7. Translation: accurate, natural, and faithful to the English sentence.
-8. Set quality: reject duplicate or near-duplicate uses unless separate source
-   use labels explicitly require both distinctions.
+8. Set quality: several cards with the same use are intentional examples. Drop
+   one only if its sentence nearly repeats another.
 9. Omitted words: a phrase such as [[to bed]] may correctly highlight an omitted
    article; do not reject it for that reason.
 10. Cloze: the [[ ]] part is blanked on the front. The context (casual Indonesian),
     hint, sentence and translation must make exactly ONE answer reasonable. Fix a
     vague context or a hint that allows two correct answers.
 11. No giveaway: the context must not contain the English answer, and the hint must
-    never be only the answer. Choices in the hint are separated by " / ".
+    never be only the answer. Choices in the hint are separated by " / ", and
+    clues for two blanks are separated by " | ".
+12. Context states real facts in casual Indonesian. Fix it if it is a command
+    (Bayangkan, Jelaskan) or adds unrelated details.
+13. Why: correctly applies the rule to this exact sentence, including its times.
+14. Two-clause rules (conditionals) highlight the verb forms in both clauses.
 
 Return one review per original card index.
 - ok: no change; copy all original card fields unchanged.
@@ -382,42 +420,24 @@ Return ONLY JSON matching the schema.
 
 POLISH_SYSTEM = """\
 You are a specialist editor for Indonesian grammar explanations on Anki cards.
-Rewrite the USE note for EVERY supplied card, not only notes with spelling or
-length problems.
+Polish the USE field of EVERY supplied card.
 
-The use note must explain WHY the highlighted English structure is appropriate
-under the complete source-described rule. Explain the rule or communicative
-function, not merely what happens in the example sentence. If the source-use item
-covers multiple noun types, forms, or grammatical conditions, preserve ALL of them
-in the note even when the example sentence demonstrates only one.
+The use field tells the learner WHEN the highlighted form is used, like the
+title a friendly teacher gives each use:
+- "Kejadian di masa lalu yang hasilnya terasa sekarang"
+- "Kondisi yang selalu/sedang terjadi sekarang, yang mengubah kejadian di masa lalu"
+- "Menawarkan sesuatu kepada orang lain"
 
-Use the grammar point, highlighted structure, pattern, sentence, and complete
-source_use_details (when supplied) to identify the relevant rule. Preserve every
-source-supported condition and do not invent unsupported rules.
+Rules:
+- Short, natural, casual Indonesian (2 to 26 words).
+- General: no objects or events from one example.
+- When time decides the form, say which time the condition and result refer to.
+- Preserve every condition in source_use_details; invent nothing.
+- Cards with the same use_number must get IDENTICAL use text.
+- No "pakai ... karena", no vague phrases, no final period.
+- Avoid stiff words: merujuk, tersebut, standar, judul, utamanya, pembicara.
 
-A good note:
-- Contains the word "karena".
-- Uses 4 to 18 words in natural, casual Indonesian. A longer note is allowed
-  when needed to preserve multiple source-supported conditions.
-- Names the selected form first when contrasting forms, e.g. "pakai 'a' karena ...".
-- Explains the grammatical condition: for example countable/uncountable noun,
-  singular/plural noun, affirmative/negative clause, question, offer, purpose,
-  time relationship, or another rule relevant to the target structure.
-- Does not simply describe the place, object, amount, or situation in the example.
-- Does not merely translate the sentence or repeat the use label.
-- Avoids stiff words: merujuk, tersebut, standar, judul, utamanya, pembicara.
-- Has no final period.
-
-Examples of the difference:
-BAD: "pakai 'some' karena susunya ada di kulkas"
-GOOD: "pakai 'some' karena nomina tak terhitung dalam kalimat positif"
-BAD: "pakai 'any' karena kopinya sudah habis"
-GOOD: "pakai 'any' karena kalimat negatif memakai nomina tak terhitung"
-BAD: "pakai 'some' karena sedang menawari cokelat enak"
-GOOD: "pakai 'some' karena dipakai untuk menawarkan sesuatu"
-
-Do not copy the examples blindly. Choose the correct reason for each card's
-actual grammar point. Return exactly one item for every supplied index.
+Return exactly one item for every supplied index.
 Return ONLY JSON matching the supplied schema.
 """
 
@@ -498,11 +518,6 @@ STIFF_RE = re.compile(
     r"\b(merujuk|tersebut|standar|judul\w*|utamanya|pembicara)\b",
     re.IGNORECASE,
 )
-SCENE_ONLY_RE = re.compile(
-    r"\b(ada di|berada di|terletak di|sudah habis|habis total|tersisa|"
-    r"sedang menawari|sedang menawarkan)\b",
-    re.IGNORECASE,
-)
 
 
 # =============================================================================
@@ -526,19 +541,9 @@ def tidy_marks(value: str) -> str:
 
 
 def tidy_use(value: str) -> str:
-    """Normalize an Indonesian Use note and remove final punctuation."""
+    """Normalize an Indonesian usage description and remove final punctuation."""
     value = clean(value).rstrip(".;:,! ")
-    if not value:
-        return ""
-    first, separator, rest = value.partition(" ")
-    if (
-        len(first) > 1
-        and first[0].isupper()
-        and first[1:].islower()
-        and (not rest or not rest[:1].isupper())
-    ):
-        value = first[0].lower() + first[1:] + (separator + rest if rest else "")
-    return value
+    return value[:1].upper() + value[1:]
 
 
 def tidy_label(value: object) -> str:
@@ -565,9 +570,18 @@ def contains_phrase(text: str, phrase: str) -> bool:
     return bool(re.search(pattern, text, re.IGNORECASE))
 
 
+def blank_hints(card: dict) -> list[str]:
+    """Return one hint per blank; hints for several blanks are separated by |."""
+    count = len(_SPAN_RE.findall(card["sentence"]))
+    parts = [part.strip() for part in card["hint"].split("|") if part.strip()]
+    if len(parts) == count:
+        return parts
+    return [", ".join(parts)] + [""] * (count - 1)
+
+
 def cloze_problem(card: dict) -> str:
     """Reject text that would break Anki cloze syntax or reveal the answer."""
-    for key in ("context", "hint", "sentence", "translation", "use"):
+    for key in ("context", "hint", "sentence", "translation", "use", "pattern", "why"):
         if any(token in card[key] for token in ("{", "}", "::")):
             return f"{key} contains characters that break Cloze"
 
@@ -575,9 +589,10 @@ def cloze_problem(card: dict) -> str:
     if any(contains_phrase(card["context"], answer) for answer in answers):
         return "context gives away the answer"
 
-    choices = {part.strip().casefold() for part in card["hint"].split("/") if part.strip()}
-    if len(choices) < 2 and any(contains_phrase(card["hint"], a) for a in answers):
-        return "hint gives away the answer"
+    for hint in blank_hints(card):
+        choices = {part.strip().casefold() for part in hint.split("/") if part.strip()}
+        if len(choices) < 2 and any(contains_phrase(hint, a) for a in answers):
+            return "hint gives away the answer"
     return ""
 
 
@@ -591,6 +606,7 @@ def validate_card(raw: object) -> tuple[dict | None, str]:
     card["translation"] = tidy_marks(card["translation"])
     card["use"] = tidy_use(plain(card["use"]))
     card["pattern"] = plain(card["pattern"]).strip()
+    card["why"] = plain(card["why"]).strip()
     card["context"] = plain(card["context"]).strip()
     card["hint"] = plain(card["hint"]).strip()
 
@@ -599,7 +615,7 @@ def validate_card(raw: object) -> tuple[dict | None, str]:
 
     limits = {
         "sentence": 240, "translation": 280, "use": 200, "pattern": 100,
-        "context": MAX_CONTEXT_CHARS, "hint": MAX_HINT_CHARS,
+        "context": MAX_CONTEXT_CHARS, "hint": MAX_HINT_CHARS, "why": MAX_WHY_CHARS,
     }
     for key, limit in limits.items():
         if len(card[key]) > limit:
@@ -638,18 +654,11 @@ def validate_card(raw: object) -> tuple[dict | None, str]:
 
 
 def use_problem(value: str) -> bool:
-    """Check the final formatting of a Use note.
-
-    Semantic quality is not reliably detectable with a keyword-only regex.
-    The semantic check is therefore performed by the dedicated LLM polishing
-    pass on EVERY card.
-    """
+    """Check the final formatting of a usage description."""
     word_count = len(clean(value).split())
     return (
-        not re.search(r"\bkarena\b", value, re.IGNORECASE)
-        or not MIN_FINAL_USE_WORDS <= word_count <= MAX_FINAL_USE_WORDS
+        not MIN_FINAL_USE_WORDS <= word_count <= MAX_FINAL_USE_WORDS
         or bool(STIFF_RE.search(value))
-        or bool(SCENE_ONLY_RE.search(value))
         or value.rstrip() != value
         or value.endswith((".", ";", ":", ",", "!", "?"))
     )
@@ -681,33 +690,16 @@ def drop_duplicates(
     return kept, notes
 
 
-def drop_duplicate_uses(
-    cards: list[dict], existing: list[dict] | tuple = ()
-) -> tuple[list[dict], list[str]]:
-    """Drop repeated Use notes in non-source-based generation."""
-    seen = {clean(card["use"]).casefold() for card in existing}
-    kept: list[dict] = []
-    notes: list[str] = []
-    for card in cards:
-        key = clean(card["use"]).casefold()
-        if key in seen:
-            notes.append(f'Dropped a repeated use note: "{card["use"]}"')
-            continue
-        kept.append(card)
-        seen.add(key)
-    return kept, notes
-
-
 def validate_plan(
     plan: object,
     raw_cards: list,
     expected_uses: list[str] | None = None,
 ) -> tuple[bool, str]:
-    """Check one different plan item per card and source inventory coverage."""
+    """Check distinct plan items and source inventory coverage."""
     if not isinstance(plan, list) or not plan:
         return False, "Gemini did not return a valid use plan."
-    if len(plan) != len(raw_cards):
-        return False, "The use plan and card count did not match."
+    if len(raw_cards) < len(plan):
+        return False, "There were fewer cards than planned uses."
     cleaned = [clean(item).casefold() for item in plan]
     if any(not item for item in cleaned):
         return False, "The use plan contained an empty item."
@@ -742,14 +734,15 @@ def generate_prompt(
     source_context: str = "",
     source_uses: dict[int, dict[str, str]] | None = None,
     feedback: list[str] | None = None,
+    examples_per_use: int = DEFAULT_EXAMPLES,
 ) -> str:
     """Build a generation prompt, optionally constrained by a source inventory."""
     lines = [
         f'Grammar point requested by the learner: "{topic}"',
         "Teach only this exact grammar point.",
-        "Identify distinct uses first, then create exactly one card per use.",
+        f"Identify distinct uses first, then create exactly {examples_per_use} example card(s) per use.",
         "Do not create cards just for affirmative, negative, or question forms.",
-        "Each Use note must state the grammar rule/function, not describe the scene.",
+        "The use field says when the form is used; the why field explains this sentence.",
         "Cards are Anki cloze deletions: the [[ ]] part is blanked, so give a context and hint that make it easy to guess.",
     ]
     if extra:
@@ -766,7 +759,7 @@ def generate_prompt(
         ])
         if source_uses:
             lines.append(
-                "FLASHCARD USE INVENTORY (MANDATORY — exactly one card per item):"
+                f"FLASHCARD USE INVENTORY (MANDATORY — {examples_per_use} card(s) per item):"
             )
             for number, details in source_uses.items():
                 lines.append(f"{number}. {details.get('use', 'Unnamed source use')}")
@@ -782,11 +775,15 @@ def generate_prompt(
                 f"There are {len(source_uses)} listed uses. The plan and cards must cover exactly these items."
             )
             lines.append('Set each card\'s "use_number" to the inventory number it covers.')
-            lines.append("Inventory entries are labels, not Use notes. Write a grammatical reason containing 'karena'.")
+            lines.append(
+                "Use the source's own example sentences for each use first, when natural and within the word limit. "
+                "Write new ones only if the source has too few."
+            )
+            lines.append("Inventory entries are labels. Write the use field in Indonesian as described.")
             lines.append(
                 "IMPORTANT: Read the full explanation, pattern, and examples for each inventory item in the lesson context. "
-                "If one item covers multiple noun types or grammatical conditions, preserve ALL of them in the card's Pattern and Use note. "
-                "The example sentence may illustrate only one case; the Use note must still describe the complete rule."
+                "If one item covers multiple noun types or grammatical conditions, preserve ALL of them in the card's Pattern and use field. "
+                "The example sentence may illustrate only one case; the use field must still describe the complete rule."
             )
         lines.extend([
             "LESSON SUMMARY AND SOURCE TEXT BEGIN",
@@ -795,8 +792,8 @@ def generate_prompt(
         ])
     if avoid:
         lines.append(
-            "These accepted sentences already exist. Do not repeat or paraphrase them. "
-            "Only add a genuinely different use within the same grammar point:"
+            "These accepted sentences already exist. Do not repeat or paraphrase them; "
+            "write different examples:"
         )
         lines.extend(f"- {sentence}" for sentence in avoid)
     else:
@@ -1050,12 +1047,7 @@ def polish_uses(
     *,
     wait: Callable[[float], None] = pause,
 ) -> list[str]:
-    """Check and rewrite EVERY Use note for grammatical reasoning.
-
-    The old implementation only polished notes that failed simple formatting
-    checks. As a result, semantically weak notes containing "karena" slipped
-    through. This version sends every card through the polishing model.
-    """
+    """Send every usage description through the polishing model."""
     if not cards:
         return []
 
@@ -1071,6 +1063,8 @@ def polish_uses(
             "current_use": card["use"],
         }
         use_number = card.get("use_number")
+        if use_number is not None:
+            item["use_number"] = use_number
         if source_uses and use_number in source_uses:
             item["source_use_details"] = source_uses[use_number]
         payload.append(item)
@@ -1085,11 +1079,11 @@ def polish_uses(
             wait=wait,
         )
     except Exception as exc:
-        return [f"Could not check Use notes ({explain_error(exc)})."]
+        return [f"Could not check usage descriptions ({explain_error(exc)})."]
 
     items = data.get("items") if isinstance(data, dict) else None
     if not isinstance(items, list):
-        return ["Could not check Use notes (the polishing response had an unexpected format)."]
+        return ["Could not check usage descriptions (the polishing response had an unexpected format)."]
 
     by_index: dict[int, dict] = {}
     for item in items:
@@ -1103,13 +1097,13 @@ def polish_uses(
     for index, card in enumerate(cards):
         item = by_index.get(index)
         if item is None:
-            notes.append(f"Use note for card {index + 1} was not returned by polishing.")
+            notes.append(f"Usage description for card {index + 1} was not returned by polishing.")
             continue
 
         new_use = tidy_use(plain(clean(item.get("use"))))
         if not new_use or use_problem(new_use):
             notes.append(
-                f'Use note for card {index + 1} still needs checking: "{card["use"]}"'
+                f'Usage description for card {index + 1} still needs checking: "{card["use"]}"'
             )
             continue
         card["use"] = new_use
@@ -1117,7 +1111,7 @@ def polish_uses(
     # Final format check. Semantic quality is addressed by the all-card prompt.
     for index, card in enumerate(cards):
         if use_problem(card["use"]):
-            notes.append(f'Check this Use note manually (card {index + 1}): "{card["use"]}"')
+            notes.append(f'Check this usage description manually (card {index + 1}): "{card["use"]}"')
     return notes
 
 
@@ -1133,6 +1127,7 @@ def build_cards(
     proofread: bool = True,
     source_context: str = "",
     source_uses: list[dict] | None = None,
+    examples_per_use: int = DEFAULT_EXAMPLES,
     progress=None,
     wait: Callable[[float], None] = pause,
 ) -> dict:
@@ -1150,6 +1145,9 @@ def build_cards(
         if (details := source_use_details(item))
     }
     missing = dict(inventory)
+    per_use = max(1, min(examples_per_use, MAX_EXAMPLES))
+    max_total = MAX_CARDS * per_use
+    counts: dict[int, int] = {}
     # Source cards can legitimately differ by a small word (e.g. article use).
     duplicate_threshold = 1.0 if inventory else SIMILARITY
 
@@ -1174,6 +1172,7 @@ def build_cards(
             source_context=source_context,
             source_uses=missing or None,
             feedback=feedback,
+            examples_per_use=per_use,
         )
 
         try:
@@ -1212,38 +1211,33 @@ def build_cards(
                 continue
 
         label = label or tidy_label(data.get("grammar_name")) or topic
-        if len(raw_cards) > MAX_CARDS:
-            notes.append(f"Gemini returned more than {MAX_CARDS} cards; extras were ignored.")
-            raw_cards = raw_cards[:MAX_CARDS]
+        if len(raw_cards) > max_total:
+            notes.append(f"Gemini returned more than {max_total} cards; extras were ignored.")
+            raw_cards = raw_cards[:max_total]
 
         round_notes_start = len(notes)
         drafts: list[dict] = []
-        used_numbers: set[int] = set()
+        round_counts = dict(counts)
 
         for raw in raw_cards:
             card, validation_problem = validate_card(raw)
             number = raw.get("use_number") if isinstance(raw, dict) else None
+            numbered = isinstance(number, int)
 
-            if inventory and (
-                not isinstance(number, int)
-                or number not in missing
-                or number in used_numbers
-            ):
-                notes.append("Skipped a draft card (unknown or repeated source use number).")
+            if inventory and (not numbered or number not in missing):
+                notes.append("Skipped a draft card (unknown source use number).")
                 continue
             if card is None:
                 suffix = f" for source use {number}" if inventory else ""
                 notes.append(f"Skipped a draft card{suffix} ({validation_problem}).")
                 continue
-
-            if inventory:
+            if numbered:
+                if round_counts.get(number, 0) >= per_use:
+                    continue
+                round_counts[number] = round_counts.get(number, 0) + 1
                 card["use_number"] = number
-                used_numbers.add(number)
             drafts.append(card)
 
-        if not inventory:
-            drafts, duplicate_notes = drop_duplicate_uses(drafts, accepted)
-            notes.extend(duplicate_notes)
         drafts, duplicate_notes = drop_duplicates(drafts, accepted, duplicate_threshold)
         notes.extend(duplicate_notes)
 
@@ -1259,9 +1253,6 @@ def build_cards(
                     wait=wait,
                 )
                 notes.extend(review_notes)
-                if not inventory:
-                    drafts, duplicate_notes = drop_duplicate_uses(drafts, accepted)
-                    notes.extend(duplicate_notes)
                 drafts, duplicate_notes = drop_duplicates(drafts, accepted, duplicate_threshold)
                 notes.extend(duplicate_notes)
             except Exception as exc:
@@ -1271,18 +1262,25 @@ def build_cards(
                 )
 
         accepted.extend(drafts)
-        if inventory:
-            for card in drafts:
-                missing.pop(card.get("use_number"), None)
+        for card in drafts:
+            number = card.get("use_number")
+            if number is not None:
+                counts[number] = counts.get(number, 0) + 1
+                if inventory and counts[number] >= per_use:
+                    missing.pop(number, None)
         feedback = notes[round_notes_start:]
 
     if not accepted:
         raise NoCardsError("No card passed validation. Try again or reword the grammar point.")
 
     accepted.sort(key=lambda card: card.get("use_number", 0))
-    accepted = accepted[:MAX_CARDS]
+    accepted = accepted[:max_total]
 
-    say("Checking every Use note...")
+    for number, count in sorted(counts.items()):
+        if 0 < count < per_use:
+            notes.append(f"Use {number} has only {count} of {per_use} examples.")
+
+    say("Checking every usage description...")
     notes.extend(
         polish_uses(
             client,
@@ -1301,7 +1299,11 @@ def build_cards(
         "label": label or topic,
         "cards": accepted,
         "notes": notes,
-        "missing": [details.get("use", "Unnamed source use") for details in missing.values()],
+        "missing": [
+            details.get("use", "Unnamed source use")
+            for number, details in missing.items()
+            if not counts.get(number)
+        ],
         "unreviewed": unreviewed_count,
         "reviewed": (unreviewed_count == 0) if proofread else None,
     }
@@ -1758,14 +1760,15 @@ def sentence_html(card: dict, *, preview: bool = False) -> str:
     """Turn highlighted parts into one Anki cloze (c1), or a blank for preview.
 
     All parts share c1, so a split structure is hidden on the same card.
-    The hint appears in the first blank only.
+    Each blank gets its own hint when the hint is separated by |.
     """
     value = card["sentence"]
+    hints = blank_hints(card)
     result: list[str] = []
     last = 0
     for number, match in enumerate(_SPAN_RE.finditer(value)):
         result.append(esc(value[last:match.start()]))
-        hint = esc(card["hint"]) if number == 0 else ""
+        hint = esc(hints[number])
         if preview:
             result.append(HL_OPEN + f"[{hint or '...'}]" + HL_CLOSE)
         else:
@@ -1786,16 +1789,18 @@ def front_html(card: dict, *, preview: bool = False) -> str:
     )
 
 
-def back_html(note: str, note_label: str = NOTE_LABEL) -> str:
-    return (
-        f"{HR_HTML}"
-        f'<div style="line-height:1.5;"><b>{esc(note_label)}:</b> {esc(note)}</div>'
-    )
+def back_line(label: str, text: str) -> str:
+    return f'<div style="line-height:1.5;margin:0 0 0.5em 0;"><b>{esc(label)}:</b> {esc(text)}</div>'
 
 
 def card_back(card: dict) -> str:
-    """Cloze Back Extra field: the grammar reason, shown only after answering."""
-    return back_html(card["use"])
+    """Cloze Back Extra field: reason, formula, and how it fits this sentence."""
+    return (
+        HR_HTML
+        + back_line(NOTE_LABEL, card["use"])
+        + back_line("Rumus", card["pattern"])
+        + back_line("Kenapa", card["why"])
+    )
 
 
 def build_anki_txt(cards: list[dict]) -> str:
@@ -1833,6 +1838,7 @@ def run_generation(
     *,
     source_context: str = "",
     source_uses: list[dict] | None = None,
+    examples_per_use: int = DEFAULT_EXAMPLES,
 ) -> None:
     """Run the generation pipeline and store its result."""
     topic = clean(topic)[:MAX_TOPIC_CHARS]
@@ -1862,6 +1868,7 @@ def run_generation(
                 proofread=proofread,
                 source_context=source_context,
                 source_uses=source_uses,
+                examples_per_use=examples_per_use,
                 progress=lambda message: status.update(label=message, state="running"),
             )
         except Exception as exc:
@@ -1950,7 +1957,12 @@ def show_results() -> None:
                 st.markdown(f"<div>{card_back(card)}</div>", unsafe_allow_html=True)
 
 
-def show_page_summary(api_key: str, model: str, proofread: bool = True) -> None:
+def show_page_summary(
+    api_key: str,
+    model: str,
+    proofread: bool = True,
+    examples_per_use: int = DEFAULT_EXAMPLES,
+) -> None:
     """Render the grammar summary and allow creating cards from its inventory."""
     outcome = st.session_state.get("page_summary_result")
     if not outcome:
@@ -2011,7 +2023,7 @@ def show_page_summary(api_key: str, model: str, proofread: bool = True) -> None:
     ]
     if inventory:
         st.subheader(f"Distinct uses identified ({len(inventory)})")
-        st.caption("The app will create one flashcard for each use listed here.")
+        st.caption(f"The app will create {examples_per_use} flashcard(s) for each use listed here.")
         for index, item in enumerate(inventory, start=1):
             st.markdown(f"**{index}. {clean(item.get('use'))}**")
             if clean(item.get("explanation")):
@@ -2054,10 +2066,11 @@ def show_page_summary(api_key: str, model: str, proofread: bool = True) -> None:
             api_key,
             model,
             title,
-            "Create exactly one card for every distinct source use. Do not merge different meanings.",
+            "Cover every distinct source use. Do not merge different meanings.",
             proofread,
             source_context=card_context,
             source_uses=source_uses,
+            examples_per_use=examples_per_use,
         )
 
 
@@ -2104,8 +2117,12 @@ def main() -> None:
             value=True,
             help=(
                 "A second Gemini request checks grammar, scope, highlights, and Indonesian. "
-                "A separate final pass rewrites every Use note."
+                "A separate final pass polishes every usage description."
             ),
+        )
+
+        examples_per_use = st.slider(
+            "Examples per grammar use", 1, MAX_EXAMPLES, DEFAULT_EXAMPLES
         )
 
         if mode == "Generate Anki flashcards":
@@ -2124,7 +2141,9 @@ def main() -> None:
             topic = st.text_input("Grammar point", placeholder="e.g. Countable and Uncountable Nouns")
             submitted = st.form_submit_button("Generate flashcards", type="primary")
         if submitted:
-            run_generation(api_key, model, topic, extra, proofread)
+            run_generation(
+                api_key, model, topic, extra, proofread, examples_per_use=examples_per_use
+            )
         if st.session_state.get("result_source") in (None, "manual"):
             show_results()
 
@@ -2147,7 +2166,7 @@ def main() -> None:
             summarize_submitted = st.form_submit_button("Summarize grammar", type="primary")
         if summarize_submitted:
             run_page_summary(api_key, model, url, pasted_text, focus)
-        show_page_summary(api_key, model, proofread)
+        show_page_summary(api_key, model, proofread, examples_per_use)
         if st.session_state.get("result_source") == "page_summary":
             show_results()
 
