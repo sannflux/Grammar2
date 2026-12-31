@@ -4,6 +4,7 @@ A Streamlit app for:
 1. Summarizing English-grammar webpages or pasted lesson text.
 2. Generating focused Anki Cloze cards with an Indonesian context clue and a hint.
 3. Exporting cards as Anki Cloze notes (tab-separated HTML).
+4. Saving every summary to Supabase so it can be read again in the app.
 
 Run:
     pip install -U streamlit requests beautifulsoup4 google-genai
@@ -13,6 +14,12 @@ API key:
     Set GEMINI_API_KEY in the environment, or add it to
     .streamlit/secrets.toml:
         GEMINI_API_KEY = "your-key"
+
+Saved summaries (optional):
+    Run supabase_setup.sql once in the Supabase SQL Editor, then add:
+        SUPABASE_URL = "https://your-project.supabase.co"
+        SUPABASE_KEY = "sb_secret_..."
+    Use the secret (or legacy service_role) key, never the publishable key.
 
 Important design choice:
     Every generated card goes through a dedicated Use-note polishing pass.
@@ -29,7 +36,7 @@ import os
 import re
 import socket
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Callable
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
@@ -73,6 +80,10 @@ MAX_REDIRECTS = 5
 ACCENT = "#E67E22"
 NOTE_LABEL = "Use"
 RETRY_CODES = {429, 500, 502, 503}
+SUPABASE_TABLE = "grammar_summaries"
+SUPABASE_TIMEOUT = (8, 20)
+MAX_SAVED_LISTED = 200
+LOCAL_TIME = timezone(timedelta(hours=7))  # WIB
 
 
 # =============================================================================
@@ -484,6 +495,10 @@ class NoCardsError(Exception):
 
 class EmptyResponse(Exception):
     """The Gemini API returned no usable text."""
+
+
+class StorageError(Exception):
+    """Supabase could not save or load a summary."""
 
 
 _SPAN_RE = re.compile(r"\[\[(.+?)\]\]")
@@ -1721,11 +1736,149 @@ def run_page_summary(
             st.session_state["page_summary_id"] = st.session_state.get("page_summary_id", 0) + 1
             status.update(label="Grammar summary ready", state="complete")
 
+        save_page_summary()
+
     except WebpageError as exc:
         st.error(str(exc))
         st.info("Some sites block automatic reading. Copy the lesson text and paste it into the text box instead.")
     except Exception as exc:
         st.error(md_escape(explain_error(exc, api_key)))
+
+
+# =============================================================================
+# Saved summaries (Supabase REST API)
+# =============================================================================
+def get_secret(*names: str) -> str:
+    """Return the first non-empty Streamlit secret or environment variable."""
+    for name in names:
+        try:
+            value = st.secrets[name]
+        except Exception:
+            value = os.environ.get(name, "")
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def get_supabase_config() -> tuple[str, str] | None:
+    """Return (project URL, secret key), or None when saving is not set up."""
+    url = get_secret("SUPABASE_URL").rstrip("/").removesuffix("/rest/v1")
+    key = get_secret("SUPABASE_KEY", "SUPABASE_SECRET_KEY", "SUPABASE_SERVICE_ROLE_KEY")
+    return (url, key) if url and key else None
+
+
+def supabase_request(method: str, *, params: dict, payload: dict | None = None) -> list:
+    """Call the summaries table and return the rows Supabase sends back."""
+    config = get_supabase_config()
+    if not config:
+        raise StorageError("Supabase is not set up yet.")
+    url, key = config
+
+    headers = {"apikey": key}
+    if not key.startswith("sb_"):  # legacy service_role keys are JWTs
+        headers["Authorization"] = f"Bearer {key}"
+    if method == "POST":
+        headers["Prefer"] = "return=representation"
+
+    try:
+        response = requests.request(
+            method,
+            f"{url}/rest/v1/{SUPABASE_TABLE}",
+            headers=headers,
+            params=params,
+            json=payload,
+            timeout=SUPABASE_TIMEOUT,
+        )
+    except (requests.RequestException, ValueError) as exc:
+        # The exception text is not shown because it can contain the key.
+        raise StorageError(
+            "Could not reach Supabase. Check SUPABASE_URL and SUPABASE_KEY, "
+            "and that the project is not paused."
+        ) from exc
+
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+
+    if not response.ok:
+        detail = clean(body.get("message")) if isinstance(body, dict) else ""
+        hint = ""
+        if response.status_code in (401, 403):
+            hint = " Use the secret key (not the publishable key) and run supabase_setup.sql."
+        elif response.status_code == 404:
+            hint = " Run supabase_setup.sql in the Supabase SQL Editor."
+        raise StorageError(
+            f"Supabase error {response.status_code}: {detail or 'request failed'}.{hint}"
+        )
+
+    if not isinstance(body, list):
+        raise StorageError("Supabase returned an unexpected reply. Check SUPABASE_URL.")
+    return body
+
+
+def save_summary(outcome: dict) -> int:
+    """Insert one summary and return its row id."""
+    summary = outcome["summary"]
+    rows = supabase_request(
+        "POST",
+        params={"select": "id"},
+        payload={
+            "title": clean(summary.get("grammar_name")) or "Grammar Summary",
+            "source_url": outcome.get("source_url", ""),
+            "source_title": outcome.get("source_title", ""),
+            "source_text": outcome.get("source_text", ""),
+            "focus": outcome.get("focus", ""),
+            "summary": summary,
+        },
+    )
+    if not rows:
+        raise StorageError("Supabase did not confirm the save.")
+    return rows[0]["id"]
+
+
+def save_page_summary() -> None:
+    """Save the summary on screen and remember whether it worked."""
+    outcome = st.session_state.get("page_summary_result")
+    if not outcome or not get_supabase_config():
+        return
+    try:
+        outcome["saved_id"] = save_summary(outcome)
+        outcome.pop("save_error", None)
+    except StorageError as exc:
+        outcome["save_error"] = str(exc)
+
+
+def list_saved_summaries() -> list[dict]:
+    """Return the newest saved summaries without their full content."""
+    return supabase_request(
+        "GET",
+        params={
+            "select": "id,title,created_at",
+            "order": "created_at.desc",
+            "limit": MAX_SAVED_LISTED,
+        },
+    )
+
+
+def load_saved_summary(summary_id: int) -> dict:
+    """Load one saved summary in the same shape as a freshly generated one."""
+    rows = supabase_request("GET", params={"select": "*", "id": f"eq.{summary_id}"})
+    if not rows:
+        raise StorageError("That summary no longer exists.")
+    outcome = dict(rows[0])
+    outcome["summary"] = validate_grammar_summary(outcome.get("summary"))
+    return outcome
+
+
+def local_time(value: object) -> str:
+    """Format a Supabase timestamp in Indonesian western time."""
+    text = re.sub(r"\.\d+", "", str(value)).replace("Z", "+00:00")
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return ""
+    return moment.astimezone(LOCAL_TIME).strftime("%d %b %Y, %H:%M")
 
 
 # =============================================================================
@@ -1836,6 +1989,7 @@ def run_generation(
     *,
     source_context: str = "",
     source_uses: list[dict] | None = None,
+    view: str = "page_summary",
 ) -> None:
     """Run the generation pipeline and store its result."""
     topic = clean(topic)[:MAX_TOPIC_CHARS]
@@ -1889,7 +2043,7 @@ def run_generation(
 
     st.session_state["gen_id"] = st.session_state.get("gen_id", 0) + 1
     st.session_state["result"] = outcome
-    st.session_state["result_source"] = "page_summary" if source_context else "manual"
+    st.session_state["result_source"] = view if source_context else "manual"
 
 
 def show_results() -> None:
@@ -1954,16 +2108,75 @@ def show_results() -> None:
 
 
 def show_page_summary(api_key: str, model: str, proofread: bool = True) -> None:
-    """Render the grammar summary and allow creating cards from its inventory."""
+    """Render the summary just generated, with its save status."""
     outcome = st.session_state.get("page_summary_result")
     if not outcome:
         return
 
+    st.divider()
+    if outcome.get("saved_id"):
+        st.success("Saved. Open it any time under Saved summaries.")
+    elif outcome.get("save_error"):
+        st.warning(md_escape(f"Not saved. {outcome['save_error']}"))
+        if st.button("Try saving again"):
+            save_page_summary()
+            st.rerun()
+    elif not get_supabase_config():
+        st.caption("Not saved: add SUPABASE_URL and SUPABASE_KEY to keep summaries.")
+
+    summary_id = st.session_state.get("page_summary_id", 0)
+    show_summary(outcome, f"new_{summary_id}", "page_summary", api_key, model, proofread)
+
+
+def show_saved_summaries(api_key: str, model: str, proofread: bool = True) -> None:
+    """Let the learner pick and read a summary stored in Supabase."""
+    if not get_supabase_config():
+        st.info(
+            "To keep summaries, run supabase_setup.sql in Supabase, then add "
+            "SUPABASE_URL and SUPABASE_KEY to your Streamlit secrets."
+        )
+        return
+
+    try:
+        rows = list_saved_summaries()
+        if not rows:
+            st.info("Nothing saved yet. Summarize a grammar webpage and it will appear here.")
+            return
+        labels = {
+            row["id"]: f"{row.get('title')} · {local_time(row.get('created_at'))} · #{row['id']}"
+            for row in rows
+        }
+        summary_id = st.selectbox(
+            "Saved summaries",
+            list(labels),
+            format_func=labels.get,
+            key="saved_choice",
+        )
+        outcome = load_saved_summary(summary_id)
+    except (StorageError, ValueError) as exc:
+        st.error(md_escape(str(exc)))
+        return
+
+    view = f"saved_{summary_id}"
+    st.divider()
+    show_summary(outcome, view, view, api_key, model, proofread)
+    if st.session_state.get("result_source") == view:
+        show_results()
+
+
+def show_summary(
+    outcome: dict,
+    key: str,
+    view: str,
+    api_key: str,
+    model: str,
+    proofread: bool,
+) -> None:
+    """Render a grammar summary and allow creating cards from its inventory."""
     summary = outcome["summary"]
     source_url = outcome.get("source_url", "")
     title = clean(summary.get("grammar_name")) or "Grammar Summary"
 
-    st.divider()
     st.header(md_escape(title))
     if clean(summary.get("page_title")):
         st.caption(clean(summary.get("page_title")))
@@ -2028,13 +2241,12 @@ def show_page_summary(api_key: str, model: str, proofread: bool = True) -> None:
 
     markdown = summary_to_markdown(summary, source_url)
     filename_base = re.sub(r"[^a-z0-9]+", "_", title.casefold()).strip("_")[:40] or "grammar_summary"
-    summary_id = st.session_state.get("page_summary_id", 0)
     st.download_button(
         "Download summary (.md)",
         data=markdown.encode("utf-8"),
         file_name=f"{filename_base}_summary.md",
         mime="text/markdown",
-        key=f"download_page_summary_{summary_id}",
+        key=f"download_summary_{key}",
     )
 
     st.divider()
@@ -2046,7 +2258,7 @@ def show_page_summary(api_key: str, model: str, proofread: bool = True) -> None:
     if st.button(
         "Create Anki flashcards from this summary",
         type="primary",
-        key=f"create_cards_from_summary_{summary_id}",
+        key=f"create_cards_{key}",
     ):
         source_text = clean(outcome.get("source_text"))
         card_context = markdown
@@ -2061,6 +2273,7 @@ def show_page_summary(api_key: str, model: str, proofread: bool = True) -> None:
             proofread,
             source_context=card_context,
             source_uses=source_uses,
+            view=view,
         )
 
 
@@ -2091,7 +2304,7 @@ def main() -> None:
 
     mode = st.radio(
         "What do you want to do?",
-        ["Generate Anki flashcards", "Summarize a grammar webpage"],
+        ["Generate Anki flashcards", "Summarize a grammar webpage", "Saved summaries"],
         horizontal=True,
     )
 
@@ -2131,7 +2344,7 @@ def main() -> None:
         if st.session_state.get("result_source") in (None, "manual"):
             show_results()
 
-    else:
+    elif mode == "Summarize a grammar webpage":
         st.write("Paste a grammar article link, or paste the lesson text if the site blocks automatic reading.")
         with st.form("summarize_page"):
             url = st.text_input(
@@ -2153,6 +2366,9 @@ def main() -> None:
         show_page_summary(api_key, model, proofread)
         if st.session_state.get("result_source") == "page_summary":
             show_results()
+
+    else:
+        show_saved_summaries(api_key, model, proofread)
 
 
 if __name__ == "__main__":
